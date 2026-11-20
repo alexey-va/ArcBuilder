@@ -2,17 +2,35 @@ package ru.arc.buildertools
 
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
+import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer
+import ru.arc.autobuild.BuildBookItems
 import ru.arc.config.Config
+import ru.arc.paper.menu.DialogTextLayout
 import java.nio.file.Files
 import java.util.UUID
 import kotlin.math.cos
 import kotlin.math.sin
 
 class BuilderBookWorldControlsTest : StringSpec({
+    "the enlarged title fits a wide Cyrillic book name and its ellipsis on one line" {
+        fun title(name: String) = BuilderBookWorldControls.layout({ Component.text(if (it == "title") name else it) }, "continue")
+            .labels.single()
+        val ordinary = title("Стартовый дом")
+        val wide = title(BuildBookItems.compactTitle("Щ".repeat(25), 24))
+        ordinary.style.scale shouldBe .70f
+        wide.rect shouldBe ordinary.rect
+        for (label in listOf(ordinary, wide)) {
+            val pixels = checkNotNull(DialogTextLayout.naturalWidth(label.text))
+            (pixels <= label.style.lineWidth) shouldBe true
+            ((pixels + 2) * .025 * label.style.scale <= label.rect.width) shouldBe true
+            (10 * .025 * label.style.scale + label.style.baselineInset <= label.rect.height) shouldBe true
+        }
+    }
+
     "the complete owner overlay remains within ordinary reach in every facing direction" {
-        val layout = BuilderBookWorldControls.layout({ net.kyori.adventure.text.Component.text(it) }, "quote")
+        val layout = BuilderBookWorldControls.layout({ Component.text(it) }, "quote")
         val rects = layout.buttons.map { it.rect } + layout.labels.map { it.rect }
         layout.labels.map { it.key } shouldBe listOf("title")
         (rects.maxOf { it.center.x + it.width / 2 } - rects.minOf { it.center.x - it.width / 2 } < 2.7) shouldBe true

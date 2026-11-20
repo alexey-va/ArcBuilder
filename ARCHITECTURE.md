@@ -646,11 +646,12 @@ the existing one-tick UI loop, and gives genuine main-hand panel hits first
 refusal before held-book world interaction. The presentation remains under the
 existing asynchronous close owner. Adjust, quote, explicit payment/confirmation,
 cancel and restore still route through `BuilderBookPreviewPresentationHost`.
-World controls use cached full occupied schematic bounds as well as real-world
-clearance. Near an opaque preview face, the whole panel scales with its clamped
-viewer distance; when that bounded plane cannot fit, right-clicking the held book
-in air opens the same placement menu. Entering or leaving this fallback preserves
-the site, session and quoted price, and removes hidden world targets.
+The owner overlay uses the translated schematic bounds. It appears in Survival
+and Creative within 16 blocks of the bounds while some of the footprint is ahead
+of the player. Leaving that area or turning away hides the overlay and its hit
+targets while preserving the preview. Pending transforms retain the visible
+control plane and suspend actions until the updated schematic is ready. Entering
+or leaving the explicit placement menu preserves the site, session and quote.
 `BuilderToolsRuntime` canonicalizes legacy item titles from the system
 catalogue before either transition, so filenames are never player-facing.
 

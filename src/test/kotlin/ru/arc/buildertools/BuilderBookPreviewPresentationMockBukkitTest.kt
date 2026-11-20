@@ -78,6 +78,14 @@ class BuilderBookPreviewPresentationMockBukkitTest : FunSpec({
                     }
                     player.teleport(org.bukkit.Location(world, 1.0, 64.0, -7.0))
                     checkNotNull(presentation.worldFrame(player)).context shouldBe offered
+                    player.teleport(org.bukkit.Location(world, 1.0, 64.0, -7.0, 180f, 0f))
+                    presentation.worldFrame(player) shouldBe null
+                    presentation.activateWorld(player, offered, BuilderBookWorldAction.PRIMARY)
+                    host.confirmCalls shouldBe 0
+                    player.teleport(org.bukkit.Location(world, 1.0, 64.0, -24.0))
+                    presentation.worldFrame(player) shouldBe null
+                    player.teleport(org.bukkit.Location(world, 1.0, 64.0, -19.0))
+                    checkNotNull(presentation.worldFrame(player)).context shouldBe offered
                     player.teleport(org.bukkit.Location(world, 1.0, 64.0, -3.05))
                     presentation.openPlacementForOwner(player, site)
                     plain(player.openInventory.topInventory.getItem(25)!!.itemMeta.displayName()!!) shouldContain "148.45"
@@ -119,7 +127,7 @@ class BuilderBookPreviewPresentationMockBukkitTest : FunSpec({
         }
     }
 
-    test("owner overlay is displayed before plaque geometry and claims a button through a nearer real block exactly once") {
+    test("Creative owner overlay stays in place through a down click and a pending transform") {
         ConfigManager.clear()
         MockBukkitTestRuntime.open().use { paper ->
             val realPlugin = paper.loadPlugin<ArcBuilderPlugin>()
@@ -168,7 +176,8 @@ class BuilderBookPreviewPresentationMockBukkitTest : FunSpec({
                 every { player.isChunkSent(any<Long>()) } returns true
                 every { player.location } answers { feet.clone() }
                 every { player.eyeLocation } answers { eye.clone() }
-                every { player.openInventory.type } returns InventoryType.CRAFTING
+                every { player.gameMode } returns GameMode.CREATIVE
+                every { player.openInventory.type } returns InventoryType.CREATIVE
                 val server = mockk<org.bukkit.Server>(relaxed = true)
                 every { server.onlinePlayers } returns listOf(player)
                 every { server.getPlayer(playerId) } returns player
@@ -196,14 +205,31 @@ class BuilderBookPreviewPresentationMockBukkitTest : FunSpec({
                     } }
                     collisionQueries shouldBe 0
                     rayQueries shouldBe 0
-                    val right = packet.texts[offered.layout.buttons.indexOfFirst { it.action == BuilderBookWorldAction.RIGHT }]
-                    plain(right.content) shouldBe ">"
-                    val aim = right.location.clone().add(0.0, .1, 0.0)
+                    val downIndex = offered.layout.buttons.indexOfFirst { it.action == BuilderBookWorldAction.DOWN }
+                    val initialLocations = packet.texts.map { it.location.clone() }
+                    val aim = initialLocations[downIndex].clone().add(0.0, .1, 0.0)
                     eye = feet.clone().add(0.0, 1.62, 0.0).apply { direction = aim.toVector().subtract(toVector()) }
                     presentation.intercept(player) shouldBe true
-                    host.adjustments shouldBe listOf(BuildBookPreviewAdjustment.Move(BuildBookPreviewMove.RIGHT))
+                    host.adjustments shouldBe listOf(BuildBookPreviewAdjustment.Move(BuildBookPreviewMove.DOWN))
                     presentation.intercept(player) shouldBe true
                     host.adjustments.size shouldBe 1 // Same-tick native/gesture duplicate belongs to Core's gate.
+                    val movedOrigin = site.adjustedCenter.clone().subtract(0.0, 1.0, 0.0)
+                    every { site.adjustedCenter } returns movedOrigin
+                    every { site.transforming } returns true
+                    presentation.tick()
+                    val transforming = checkNotNull(presentation.worldFrame(player))
+                    transforming.inputEnabled shouldBe false
+                    presentation.activateWorld(player, transforming.context, BuilderBookWorldAction.DOWN)
+                    host.adjustments.size shouldBe 1
+                    presentation.intercept(player) shouldBe true // Do not let the click fall through to the held book.
+                    packet.texts.map { it.location } shouldBe initialLocations
+                    every { site.transforming } returns false
+                    presentation.refresh(site)
+                    presentation.tick()
+                    val settled = checkNotNull(presentation.worldFrame(player))
+                    settled.inputEnabled shouldBe true
+                    settled.context.origin.y shouldBe offered.context.origin.y - 1
+                    packet.texts.map { it.location } shouldBe initialLocations
                     collisionQueries shouldBe 0
                     rayQueries shouldBe 0
                     eye = feet.clone().add(0.0, 1.62, 0.0).apply { yaw = 90f }
@@ -212,9 +238,12 @@ class BuilderBookPreviewPresentationMockBukkitTest : FunSpec({
                     tasks.runComputations()
                     tasks.tick()
                     tasks.workerRuns shouldBe 1
+                    tasks.runComputations()
+                    tasks.tick()
+                    tasks.workerRuns shouldBe 2
                     presentation.tick()
                     packet.texts.size shouldBe 14
-                    checkNotNull(presentation.worldFrame(player)).context shouldBe offered.context
+                    checkNotNull(presentation.worldFrame(player)).context shouldBe settled.context
                     val old = checkNotNull(presentation.worldFrame(player)).context
                     every { site.rotation } returns 90
                     presentation.activateWorld(player, old, BuilderBookWorldAction.PRIMARY)

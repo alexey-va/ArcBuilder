@@ -7,6 +7,7 @@ import ru.arc.paper.actionpanel.ActionPanelLayout
 import ru.arc.paper.actionpanel.ActionPanelPoint
 import ru.arc.paper.actionpanel.ActionPanelRect
 import ru.arc.paper.actionpanel.ActionPanelTextStyle
+import ru.arc.paper.menu.DialogTextLayout
 
 internal enum class BuilderBookWorldAction {
     LEFT, RIGHT, AWAY, TOWARD, UP, DOWN, ROTATE, MIRROR, RESET, PRIMARY, CANCEL;
@@ -46,27 +47,30 @@ internal object BuilderBookWorldControls {
                 true, if (action == BuilderBookWorldAction.CANCEL) true else !busy &&
                     (action != BuilderBookWorldAction.PRIMARY || primaryEnabled))
         }
-        fun label(key: String, y: Double, scale: Float, textKey: String = key): ActionPanelLabel {
-            val area = rect(0.0, y, 3.1, .22)
-            return ActionPanelLabel(key, area, text(textKey),
+        fun label(key: String, y: Double, height: Double, maxScale: Float, textKey: String = key): ActionPanelLabel {
+            val area = rect(0.0, y, 3.1, height)
+            val content = text(textKey)
+            val width = if (key == "title") DialogTextLayout.naturalWidth(content) else null
+            val scale = if (width == null) maxScale else minOf(maxScale, (area.width * 40 / (width + 6)).toFloat())
+            return ActionPanelLabel(key, area, content,
                 ActionPanelTextStyle(scale, (area.width * 40 / scale).toInt() - 5,
                     area.width.toFloat(), area.height.toFloat(), .025))
         }
         return ActionPanelLayout(listOf(
-            button(BuilderBookWorldAction.AWAY, -.55, .32),
-            button(BuilderBookWorldAction.LEFT, -1.05, .08),
-            button(BuilderBookWorldAction.RIGHT, -.05, .08),
-            button(BuilderBookWorldAction.TOWARD, -.55, -.16),
-            button(BuilderBookWorldAction.UP, .92, .32, .50),
-            button(BuilderBookWorldAction.DOWN, .92, -.16, .50),
-            button(BuilderBookWorldAction.ROTATE, -1.0, -.48, .94, .27, .55f),
-            button(BuilderBookWorldAction.MIRROR, 0.0, -.48, .94, .27, .55f),
-            button(BuilderBookWorldAction.RESET, 1.0, -.48, .94, .27, .55f),
-            button(BuilderBookWorldAction.PRIMARY, -.50, -.84, 1.94, .42, .54f),
-            button(BuilderBookWorldAction.CANCEL, 1.04, -.84, 1.0, .42, .5f),
+            button(BuilderBookWorldAction.AWAY, -.50, .30),
+            button(BuilderBookWorldAction.LEFT, -.96, .08),
+            button(BuilderBookWorldAction.RIGHT, -.04, .08),
+            button(BuilderBookWorldAction.TOWARD, -.50, -.14),
+            button(BuilderBookWorldAction.UP, .84, .30, .50),
+            button(BuilderBookWorldAction.DOWN, .84, -.14, .50),
+            button(BuilderBookWorldAction.ROTATE, -.97, -.45, .94, .27, .55f),
+            button(BuilderBookWorldAction.MIRROR, 0.0, -.45, .94, .27, .55f),
+            button(BuilderBookWorldAction.RESET, .97, -.45, .94, .27, .55f),
+            button(BuilderBookWorldAction.PRIMARY, -.48, -.81, 1.94, .42, .54f),
+            button(BuilderBookWorldAction.CANCEL, 1.02, -.81, 1.0, .42, .5f),
         ), buildList {
-            add(label("title", .64, .56f))
-            if (status != "hint") add(label("status", .90, .46f, status))
+            add(label("title", .62, .26, .70f))
+            if (status != "hint") add(label("status", .88, .22, .46f, status))
         })
     }
 }

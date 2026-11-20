@@ -13,6 +13,7 @@ import org.bukkit.event.EventPriority
 import org.bukkit.event.HandlerList
 import org.bukkit.event.Listener
 import org.bukkit.event.inventory.InventoryCloseEvent
+import org.bukkit.event.inventory.InventoryType
 import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.plugin.java.JavaPlugin
@@ -232,13 +233,15 @@ internal class BuilderBookPreviewPresentation(
     }
 
     internal fun worldFrame(player: Player): ActionPanelFrame<BuilderBookWorldContext, BuilderBookWorldAction>? {
-        if (closed || !worldControlsEnabled || !player.isOnline || player.isDead ||
-            player.openInventory.type != org.bukkit.event.inventory.InventoryType.CRAFTING) return null
+        if (closed || !worldControlsEnabled || !player.isOnline || player.isDead) return null
+        val inventory = player.openInventory.type
+        if (inventory != InventoryType.CRAFTING && inventory != InventoryType.CREATIVE) return null
         val id = player.uniqueId
         val site = placementSites[id] ?: return null
-        if (site.player.uniqueId != id || site.world.uid != player.world.uid || site.transforming) return null
+        if (site.player.uniqueId != id || site.world.uid != player.world.uid) return null
         val view = site.view ?: return null
         val origin = site.adjustedCenter.let { BuilderBlockPos(site.world.uid, it.blockX, it.blockY, it.blockZ) }
+        if (!nearAndFacingPreview(player.eyeLocation, origin, view)) return null
         val confirmation = host.currentWorldConfirmation(player)
         val context = BuilderBookWorldContext(worldSessions[id] ?: return null, site, view, origin, site.bookData,
             site.rotation, site.mirrored, snapshots[id], confirmation, preparing[id], id in worldFailures)
@@ -256,18 +259,37 @@ internal class BuilderBookPreviewPresentation(
             "hours" to messages.literal(cooldown?.toHours() ?: 0),
             "minutes" to messages.literal(cooldown?.toMinutes()?.rem(60) ?: 0),
         )
-        // Owner controls are independent of the asynchronous, world-anchored inspector plaque.
+        // Keep the displayed plane during a transform so the current aim cannot become its new anchor.
         return ActionPanelFrame(context, ActionPanelPlacement.FollowView(site.world.uid,
             ActionPanelFollowSettings(), ActionPanelViewMotion.AIM_STABLE), BuilderBookWorldControls.layout(
             { messages.render("book.world-controls.$it", locale(player), values) }, primary,
             when { busy -> "preparing"; cooldown != null -> "cooldown"; context.failed -> "error"; else -> "hint" },
             busy, cooldown == null,
-        ), true, ActionPanelOptions(ActionPanelInputProfile.ENTITY_BOTH, 4.0, false, false, ActionPanelDepth.VIEW_OVERLAY), null)
+        ), !site.transforming, ActionPanelOptions(ActionPanelInputProfile.ENTITY_BOTH, 4.0, false, false, ActionPanelDepth.VIEW_OVERLAY), null)
+    }
+
+    private fun nearAndFacingPreview(eye: Location, origin: BuilderBlockPos, view: ArcSchematicSnapshot): Boolean {
+        val minimum = view.minimum
+        val maximum = view.maximum
+        val minX = origin.x.toDouble() + minimum.x
+        val maxX = origin.x.toDouble() + maximum.x + 1.0
+        val minZ = origin.z.toDouble() + minimum.z
+        val maxZ = origin.z.toDouble() + maximum.z + 1.0
+        val dx = eye.x.coerceIn(minX, maxX) - eye.x
+        val dy = eye.y.coerceIn(origin.y.toDouble() + minimum.y, origin.y.toDouble() + maximum.y + 1.0) - eye.y
+        val dz = eye.z.coerceIn(minZ, maxZ) - eye.z
+        if (dx * dx + dy * dy + dz * dz > WORLD_CONTROLS_RANGE * WORLD_CONTROLS_RANGE) return false
+        // Judge the whole footprint in yaw so aiming up or down at a control doesn't hide it.
+        val direction = eye.direction
+        val forwardX = if (direction.x >= 0) maxX else minX
+        val forwardZ = if (direction.z >= 0) maxZ else minZ
+        return direction.x * (forwardX - eye.x) + direction.z * (forwardZ - eye.z) >= 0.0
     }
 
     internal fun activateWorld(player: Player, context: BuilderBookWorldContext, action: BuilderBookWorldAction) {
         val frame = worldFrame(player) ?: return
-        if (frame.context != context || frame.layout.buttons.none { it.action == action && it.visible && it.enabled }) return
+        if (!frame.inputEnabled || frame.context != context ||
+            frame.layout.buttons.none { it.action == action && it.visible && it.enabled }) return
         when (action) {
             BuilderBookWorldAction.PRIMARY -> {
                 // Core dispatches only an actually offered, still-current frame. Do not mark a price
@@ -910,6 +932,7 @@ internal class BuilderBookPreviewPresentation(
     }
 
     private companion object {
+        const val WORLD_CONTROLS_RANGE = 16.0
         val SELECTOR_MENU = MenuId.of("book-selector")
         val CHOICES = MenuRegionId.of("choices")
         val PREVIOUS = MenuElementId.of("previous")
