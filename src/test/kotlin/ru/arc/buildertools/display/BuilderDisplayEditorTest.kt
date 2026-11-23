@@ -513,6 +513,21 @@ class BuilderDisplayEditorTest : FunSpec({
         }
     }
 
+    test("text command opens after closing the editor while the menu's text form supports Back") {
+        displayFixture { f ->
+            f.command("menu")
+            f.click("text")
+            f.screen().id shouldBe "builder.display-editor.text"
+            f.click(requireNotNull(f.screen().exitButton).id.value)
+            f.screen().id shouldBe "builder.display-editor"
+            f.click(requireNotNull(f.screen().exitButton).id.value)
+
+            f.command("text")
+
+            f.screen().id shouldBe "builder.display-editor.text"
+        }
+    }
+
     test("text creates commits and edits literal content with retained validation input and undo") {
         displayFixture { f ->
             f.command("text", "Home\\nWorkshop")
@@ -592,6 +607,24 @@ class BuilderDisplayEditorTest : FunSpec({
             f.clickKey(staleDelete)
             saved.isValid shouldBe true
             saved.block.material shouldBe Material.GOLD_BLOCK
+        }
+    }
+
+    test("delete command reopens its confirmation after Close and requires the fresh action") {
+        displayFixture { f ->
+            val saved = f.createBlock()
+            f.command("delete")
+            val staleConfirmation = f.actionKey("confirm_delete")
+            f.click(requireNotNull(f.screen().exitButton).id.value)
+
+            f.command("delete")
+
+            val confirmation = f.actionKey("confirm_delete")
+            (confirmation != staleConfirmation) shouldBe true
+            f.clickKey(staleConfirmation)
+            saved.isValid shouldBe true
+            f.clickKey(confirmation)
+            saved.isValid shouldBe false
         }
     }
 

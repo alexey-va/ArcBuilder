@@ -142,7 +142,11 @@ internal class BuilderDisplayEditor(
             "tool", "select" -> if (enable(player, session)) { dialogs.close(player); tell(player, "entered") }
             "block" -> createBlock(player, session, args.getOrNull(1))
             "item" -> createItem(player, session, args.getOrNull(1))
-            "text" -> if (args.size > 1) createText(player, session, args.drop(1).joinToString(" ")) else openText(player, session, false)
+            "text" -> if (args.size > 1) {
+                createText(player, session, args.drop(1).joinToString(" "))
+            } else {
+                openText(player, session, editing = false, begin = true)
+            }
             "move", "rotate", "scale" -> setMode(player, session, DisplayEditorMode.valueOf(action.uppercase(Locale.ROOT)))
             "axis" -> args.getOrNull(1)?.let { raw -> DisplayEditorAxis.entries.firstOrNull { it.name.equals(raw, true) } }
                 ?.let { setAxis(player, session, it) } ?: openAxes(player, session, begin = true)
@@ -150,7 +154,7 @@ internal class BuilderDisplayEditor(
             "cancel" -> cancel(player, session)
             "undo" -> undo(player, session)
             "duplicate" -> duplicate(player, session)
-            "delete" -> openDelete(player, session)
+            "delete" -> openDelete(player, session, begin = true)
             else -> tell(player, "command-help")
         }
         return true
@@ -564,10 +568,18 @@ internal class BuilderDisplayEditor(
         openAxes(player, session, feedback = "saved")
     }
 
-    private fun openText(player: Player, session: Session, editing: Boolean, initial: String? = null, invalid: Boolean = false) {
+    private fun openText(
+        player: Player,
+        session: Session,
+        editing: Boolean,
+        initial: String? = null,
+        invalid: Boolean = false,
+        begin: Boolean = false,
+    ) {
         cancelDraft(player, session)
         val target = if (editing) selected(player, session)?.takeIf { it is TextDisplay } ?: return else null
         val before = target?.let(::capture)
+        if (begin) dialogs.beginFlow(player)
         show(player, session, { fresh -> DisplayEditorMenu.textForm({ tr(player, it) }, initial ?: before?.content?.text.orEmpty(), editing, invalid) { raw ->
             if (!fresh()) return@textForm
             val value = validatedText(raw) ?: run { openText(player, session, editing, raw, true); return@textForm }
@@ -586,10 +598,11 @@ internal class BuilderDisplayEditor(
         } })
     }
 
-    private fun openDelete(player: Player, session: Session) {
+    private fun openDelete(player: Player, session: Session, begin: Boolean = false) {
         cancelDraft(player, session)
         val target = selected(player, session) ?: return
         val before = capture(target) ?: return
+        if (begin) dialogs.beginFlow(player)
         show(player, session, { fresh -> DisplayEditorMenu.deletion({ tr(player, it) }, selectionLabel(player, before)) {
             if (!fresh()) return@deletion
             if (!mayEdit(player, target) || !locks.heldBy(target.uniqueId, player.uniqueId) || !same(capture(target), before) || !accessible(player, before)) {
