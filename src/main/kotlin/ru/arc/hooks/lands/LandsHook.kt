@@ -25,7 +25,7 @@ class LandsHook(plugin: Plugin) {
     fun canModify(playerId: UUID, block: Block, placing: Material? = null): Boolean {
         val landWorld = integration.getWorld(block.world) ?: return true
         val location = block.location
-        if (landWorld.getArea(location) == null) return true
+        if (landWorld.getArea(block.x, block.y, block.z) == null) return true
         val landPlayer = integration.getLandPlayer(playerId) ?: return false
         val breakAllowed = block.type.isAir ||
             landWorld.hasRoleFlag(landPlayer, location, Flags.BLOCK_BREAK, block.type, false)
@@ -37,7 +37,7 @@ class LandsHook(plugin: Plugin) {
     fun canOpenContainer(playerId: UUID, block: Block): Boolean {
         val landWorld = integration.getWorld(block.world) ?: return true
         val location = block.location
-        val claimed = landWorld.getArea(location) != null
+        val claimed = landWorld.getArea(block.x, block.y, block.z) != null
         val allowed = claimed && landWorld.hasRoleFlag(playerId, location, Flags.INTERACT_CONTAINER)
         return LandsContainerAccessPolicy.canUseContainer(claimed, allowed)
     }
