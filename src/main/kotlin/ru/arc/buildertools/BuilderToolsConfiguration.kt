@@ -2,6 +2,7 @@ package ru.arc.buildertools
 
 import ru.arc.autobuild.SystemBuildBookCatalog
 import ru.arc.config.Config
+import ru.arc.config.ConfigFileSnapshot
 import ru.arc.text.LocalizedMiniMessage
 import java.nio.file.Path
 
@@ -14,7 +15,8 @@ internal data class BuilderToolsPreparedConfiguration(
     val systemBooks: SystemBuildBookCatalog?,
     val schematicsRoot: Path? = null,
     val messages: LocalizedMiniMessage = settings.messages(),
-    val sourceHashes: Map<Path, String?> = emptyMap(),
+    val sourceRevision: ConfigFileSnapshot.Revision,
+    val configUpdates: Map<Path, BuilderConfigUpdate>,
     val nonPlaqueFingerprint: String? = null,
 )
 

@@ -24,6 +24,7 @@ import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.format.TextDecoration
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import org.bukkit.Bukkit
+import org.bukkit.Chunk
 import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.Material
@@ -73,6 +74,7 @@ import ru.ruscrafting.builder.paper.ArcBuilderPlugin
 import java.time.Duration
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 
 /**
  * Full player journeys through the real plugin, command executor, Bukkit events,
@@ -103,19 +105,29 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
             val laterPlayer = players.single { it.uniqueId == later.playerId }
             val laterWorld = worlds.single { it.uid == later.plan.changes.first().position.worldId }
             val pausedWorld = mockk<World>()
+            val chunkLoad = CompletableFuture<Chunk>()
+            var chunkRequested = false
             every { pausedWorld.isChunkLoaded(any<Int>(), any<Int>()) } returns false
-            every { pausedWorld.getChunkAtAsync(any<Int>(), any<Int>(), false) } returns java.util.concurrent.CompletableFuture()
+            every { pausedWorld.getChunkAtAsync(any<Int>(), any<Int>(), false) } answers {
+                chunkRequested = true
+                chunkLoad
+            }
             mockkStatic(Bukkit::class)
             try {
                 every { Bukkit.getWorld(laterWorld.uid) } returns pausedWorld
                 journey.restartForRecovery(awaitReady = false)
                 journey.await("first exact acknowledgement while later chunk is unavailable") {
-                    !journey.playerLeaseActive(firstPlayer.uniqueId) && firstPlayer.inventory.contents.toList() == before[firstPlayer.uniqueId]
+                    chunkRequested && !journey.playerLeaseActive(firstPlayer.uniqueId) &&
+                        firstPlayer.inventory.contents.toList() == before[firstPlayer.uniqueId]
                 }
+                journey.paper.performTicks(5)
+                verify(exactly = 1) { pausedWorld.isChunkLoaded(any<Int>(), any<Int>()) }
+                verify(exactly = 1) { pausedWorld.getChunkAtAsync(any<Int>(), any<Int>(), false) }
                 PlayerCommandPreprocessEvent(firstPlayer, "/spawn").also(journey.paper::callEvent).isCancelled shouldBe false
                 val drift = later.plan.changes.last().position
                 laterWorld.getBlockAt(drift.x, drift.y, drift.z).type = Material.DIAMOND_BLOCK
                 every { Bukkit.getWorld(laterWorld.uid) } returns laterWorld
+                chunkLoad.complete(laterWorld.getChunkAt(drift.x shr 4, drift.z shr 4))
                 journey.await("later world drift retained for review") { journey.health().state == RuntimeHealthState.DOWN }
                 journey.health().recoveryBacklog shouldBe 1
                 journey.playerLeaseActive(firstPlayer.uniqueId) shouldBe false

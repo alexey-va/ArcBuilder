@@ -15,6 +15,8 @@ internal class BuilderPlanningWork(private val scope: LifecycleTaskScope) : Buil
     override fun capture(isCurrent: () -> Boolean, step: () -> Boolean): CompletableFuture<Unit> =
         pump.submit(isCurrent, step)
 
+    fun await(future: CompletableFuture<*>): Boolean = pump.await(future)
+
     override fun <T> compute(action: () -> T): CompletableFuture<T> = schedule(false, action)
 
     override fun <T> onMain(action: () -> T): CompletableFuture<T> = schedule(true, action)

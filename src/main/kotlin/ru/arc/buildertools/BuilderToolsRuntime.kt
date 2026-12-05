@@ -3391,8 +3391,7 @@ internal class BuilderToolsRuntime(
                 val world = requireWorld(change.position.worldId)
                 if (!world.isChunkLoaded(change.position.x shr 4, change.position.z shr 4)) {
                     val load = chunkLoad ?: world.getChunkAtAsync(change.position.x shr 4, change.position.z shr 4, false).also { chunkLoad = it }
-                    if (!load.isDone) return@capture false
-                    load.join() // already complete; never wait for chunk I/O on the server thread
+                    if (!planningTasks.await(load)) return@capture false
                     check(world.isChunkLoaded(change.position.x shr 4, change.position.z shr 4)) { "Rollback chunk is unavailable" }
                 }
                 chunkLoad = null
@@ -3933,8 +3932,7 @@ internal class BuilderToolsRuntime(
                     val world = Bukkit.getWorld(change.position.worldId) ?: throw IllegalStateException("Builder-tools recovery world is unavailable")
                     if (!world.isChunkLoaded(change.position.x shr 4, change.position.z shr 4)) {
                         val load = chunkLoad ?: world.getChunkAtAsync(change.position.x shr 4, change.position.z shr 4, false).also { chunkLoad = it }
-                        if (!load.isDone) return@capture false
-                        load.join()
+                        if (!planningTasks.await(load)) return@capture false
                         check(world.isChunkLoaded(change.position.x shr 4, change.position.z shr 4)) { "Recovery chunk is unavailable" }
                     }
                     chunkLoad = null

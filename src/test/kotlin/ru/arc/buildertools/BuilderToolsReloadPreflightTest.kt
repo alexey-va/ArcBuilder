@@ -450,7 +450,7 @@ class BuilderToolsReloadPreflightTest : FunSpec({
             saveStrict()
         }
 
-        BuilderToolsConfigPublication.publish(root)
+        BuilderToolsConfigPublication.publish(BuilderToolsReloadPreflight.prepare(root))
 
         Config(root, "modules/builder-tools.yml").apply {
             integer("runtime.progress-every-batches") shouldBe 10
@@ -481,7 +481,7 @@ class BuilderToolsReloadPreflightTest : FunSpec({
         val prepared = BuilderToolsReloadPreflight.prepare(root)
         val previousMessages = prepared.settings.messages().render("reload.success", "ru")
 
-        val rollback = BuilderToolsConfigPublication.publish(root)
+        val rollback = BuilderToolsConfigPublication.publish(prepared)
         Config(root, "modules/builder-tools.yml").integer("runtime.progress-every-batches") shouldBe 10
         rollback()
 
@@ -506,6 +506,30 @@ class BuilderToolsReloadPreflightTest : FunSpec({
 
         failure.message.orEmpty() shouldContain "changed during preparation"
         Files.readAllBytes(path).contentEquals(editedBytes) shouldBe true
+    }
+
+    test("transient edits cannot change the validated catalog or publish uncaptured defaults") {
+        val root = configRoot()
+        val builder = root.resolve("modules/builder-tools.yml")
+        val books = root.resolve("modules/system-build-books.yml")
+        Config(root, "modules/builder-tools.yml").apply {
+            removeKey("runtime.progress-every-batches")
+            saveStrict()
+        }
+        val original = Files.readAllBytes(builder)
+        val catalog = Files.readAllBytes(books)
+        val prepared = BuilderToolsReloadPreflight.prepare(root) {
+            Files.writeString(builder, "enabled: true\n")
+            Files.writeString(books, "[invalid catalog]\n")
+        }
+        prepared.settings.enabled shouldBe false
+        Files.write(builder, original)
+        Files.write(books, catalog)
+
+        val rollback = BuilderToolsConfigPublication.publish(prepared)
+        Config(root, "modules/builder-tools.yml").intOrNull("runtime.progress-every-batches") shouldBe 10
+        rollback()
+        Files.readAllBytes(builder).contentEquals(original) shouldBe true
     }
 
 })

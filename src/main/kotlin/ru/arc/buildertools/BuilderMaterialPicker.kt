@@ -257,7 +257,7 @@ internal class BuilderMaterialPicker(
                 ),
             )
         }
-        dialogs.open(
+        dialogs.openInFlow(
             player,
             PaperDialogScreen(
                 id = SCREEN_ID_PREFIX + screen.titleKey,

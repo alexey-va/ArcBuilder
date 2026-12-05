@@ -229,8 +229,7 @@ private class CrownDialogHarness(
     fun screen(): PaperDialogScreen = presentations.last().screen
 
     fun show(screen: PaperDialogScreen) {
-        runtime.beginFlow(player)
-        runtime.open(player, screen)
+        runtime.openRoot(player, screen)
     }
 
     fun click(action: String, thickness: Float? = null) = clickKey(key(action), thickness)

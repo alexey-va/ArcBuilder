@@ -10,14 +10,13 @@ import ru.arc.autobuild.BuildBookSettings
 import ru.arc.autobuild.BuilderStoragePaths
 import ru.arc.autobuild.SystemBuildBookCatalog
 import ru.arc.config.Config
+import ru.arc.config.ConfigFileSnapshot
 import ru.arc.config.ConfigManager
 import ru.arc.persistence.AtomicFileStore
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermission
 import java.util.Comparator
-import java.security.MessageDigest
 
 internal enum class BuilderToolsReloadBlocker {
     STARTING_OR_RECOVERING,
@@ -132,73 +131,71 @@ internal class BuilderToolsReloadService<C, R : AutoCloseable>(
 internal object BuilderToolsReloadPreflight {
     fun load(dataRoot: Path): BuilderToolsConfig = prepare(dataRoot).settings.validated()
 
-    fun prepare(dataRoot: Path): BuilderToolsPreparedConfiguration {
+    fun prepare(dataRoot: Path, afterCapture: () -> Unit = {}): BuilderToolsPreparedConfiguration {
         val builderPath = ConfigManager.moduleYamlPath(dataRoot, "builder-tools.yml")
         val runtimePath = ConfigManager.moduleYamlPath(dataRoot, "builder-tools-runtime.yml")
         val autoBuildPath = ConfigManager.moduleYamlPath(dataRoot, "auto-build.yml")
         val systemBooksPath = dataRoot.resolve("modules/system-build-books.yml")
-        val sourceHashes = listOf(builderPath, runtimePath, autoBuildPath, systemBooksPath)
-            .associateWith(::builderConfigSourceHash)
-
-        requireYamlMapping(builderPath, "builder-tools.yml").also { validateTypes(it, BUILDER_TYPES, "builder-tools.yml") }
-        if (Files.exists(runtimePath)) {
-            requireYamlMapping(runtimePath, "builder-tools-runtime.yml")
-                .also { validateTypes(it, RUNTIME_OVERRIDE_TYPES, "builder-tools-runtime.yml") }
-        }
-        requireYamlMapping(autoBuildPath, "auto-build.yml").also {
-            validateTypes(it, AUTO_BUILD_TYPES, "auto-build.yml")
-        }
-        requireYamlMapping(systemBooksPath, "system-build-books.yml")
-
-        val candidate = loadMergedCandidate(dataRoot, builderPath, runtimePath, autoBuildPath)
-        val schematicsRoot = BuilderStoragePaths.resolveCandidate(dataRoot, candidate.settings.schematicsRoot)
-        val catalog = if (candidate.settings.enabled) SystemBuildBookCatalog.load(
-            systemBooksPath,
-            schematicsRoot,
-        ) else null
-        requireBuilderConfigSourcesUnchanged(sourceHashes)
-        return candidate.copy(systemBooks = catalog, schematicsRoot = schematicsRoot, sourceHashes = sourceHashes)
-    }
-
-    /** Validates the merge-forward view without mutating the live operator files. */
-    private fun loadMergedCandidate(
-        dataRoot: Path,
-        builderPath: Path,
-        runtimePath: Path,
-        autoBuildPath: Path,
-    ): BuilderToolsPreparedConfiguration {
+        val sources = ConfigFileSnapshot.capture(mapOf(
+            builderPath to MAX_CONFIG_SNAPSHOT_BYTES, autoBuildPath to MAX_CONFIG_SNAPSHOT_BYTES,
+            runtimePath to MAX_CONFIG_SNAPSHOT_BYTES, systemBooksPath to SystemBuildBookCatalog.MAX_CATALOG_BYTES,
+        ))
+        afterCapture()
+        val booksText = requireNotNull(sources.open(systemBooksPath)) { "system-build-books.yml is missing" }
+            .reader(Charsets.UTF_8).use { it.readText() }
+        val booksMapping = requireYamlMapping(booksText, "system-build-books.yml")
         val stagingRoot = Files.createTempDirectory(dataRoot, ".builder-reload-")
         return try {
             val modules = Files.createDirectories(stagingRoot.resolve(ConfigManager.MODULE_YAML_DIR))
-            Files.copy(builderPath, modules.resolve("builder-tools.yml"), StandardCopyOption.REPLACE_EXISTING)
-            Files.copy(autoBuildPath, modules.resolve("auto-build.yml"), StandardCopyOption.REPLACE_EXISTING)
-            if (Files.isRegularFile(runtimePath)) {
-                Files.copy(runtimePath, modules.resolve("builder-tools-runtime.yml"), StandardCopyOption.REPLACE_EXISTING)
+            fun stage(path: Path, schema: Map<String, YamlValueType>, required: Boolean = true): Config? {
+                val label = path.fileName.toString()
+                val input = sources.open(path)
+                if (input == null) {
+                    require(!required) { "$label is missing" }
+                    return null
+                }
+                val staged = modules.resolve(label)
+                val original = input.use { it.readBytes() }
+                validateTypes(requireYamlMapping(original.decodeToString(throwOnInvalidSequence = true), label), schema, label)
+                Files.write(staged, original)
+                return Config(stagingRoot, "modules/$label")
             }
-            BuilderToolsConfig.mergeBundledDefaults(stagingRoot)
-            BuildBookSettings.mergeBundledDefaults(stagingRoot)
-            val builder = Config(stagingRoot, "modules/builder-tools.yml")
-            val autoBuild = Config(stagingRoot, "modules/auto-build.yml")
-            val runtimeOverride = if (Files.isRegularFile(runtimePath)) {
-                Config(stagingRoot, "modules/builder-tools-runtime.yml")
-            } else null
+            val builder = requireNotNull(stage(builderPath, BUILDER_TYPES))
+            val autoBuild = requireNotNull(stage(autoBuildPath, AUTO_BUILD_TYPES))
+            val runtimeOverride = stage(runtimePath, RUNTIME_OVERRIDE_TYPES, required = false)
+            val updates = mutableMapOf<Path, BuilderConfigUpdate>()
+            fun normalized(path: Path, config: Config, mergeDefaults: Boolean): MappingNode {
+                val name = path.fileName.toString()
+                val changed = mergeDefaults && config.mergeMissingFromBundled("modules/$name")
+                if (!changed) config.saveStrict()
+                val normalized = Files.readAllBytes(modules.resolve(name))
+                if (changed) {
+                    require(normalized.size <= MAX_CONFIG_SNAPSHOT_BYTES) { "Merged configuration is too large: $name" }
+                    val original = requireNotNull(sources.open(path)).use { it.readBytes() }
+                    updates[path] = BuilderConfigUpdate(original, normalized)
+                }
+                return requireYamlMapping(normalized.decodeToString(), name)
+            }
+            val builderMapping = normalized(builderPath, builder, mergeDefaults = true)
+            val autoBuildMapping = normalized(autoBuildPath, autoBuild, mergeDefaults = true)
+            val runtimeMapping = runtimeOverride?.let { normalized(runtimePath, it, mergeDefaults = false) }
             BuildBookSettings.validate(autoBuild, mergeForward = false)
-            // Use Core's actual parsed representation (including MiniMessage color normalization)
-            // for comparison. These writes affect only the disposable staging directory.
-            builder.saveStrict()
-            autoBuild.saveStrict()
-            runtimeOverride?.saveStrict()
+            val settings = BuilderToolsConfig(builder, runtimeOverride).validated(validateNativeMaterials = false)
+            val schematicsRoot = BuilderStoragePaths.resolveCandidate(dataRoot, settings.schematicsRoot)
             BuilderToolsPreparedConfiguration(
                 dataRoot = dataRoot,
-                settings = BuilderToolsConfig(builder, runtimeOverride).validated(validateNativeMaterials = false),
+                settings = settings,
                 builder = builder,
                 autoBuild = autoBuild,
-                systemBooks = null,
+                systemBooks = if (settings.enabled) SystemBuildBookCatalog.parse(booksText) else null,
+                schematicsRoot = schematicsRoot,
+                sourceRevision = sources.revision,
+                configUpdates = updates,
                 nonPlaqueFingerprint = com.google.gson.Gson().toJson(listOf(
-                    semanticYaml(requireYamlMapping(modules.resolve("builder-tools.yml"), "builder-tools.yml"), ignorePlaque = true),
-                    semanticYaml(requireYamlMapping(modules.resolve("auto-build.yml"), "auto-build.yml")),
-                    if (runtimeOverride != null) semanticYaml(requireYamlMapping(modules.resolve("builder-tools-runtime.yml"), "builder-tools-runtime.yml")) else null,
-                    semanticYaml(requireYamlMapping(dataRoot.resolve("modules/system-build-books.yml"), "system-build-books.yml")),
+                    semanticYaml(builderMapping, ignorePlaque = true),
+                    semanticYaml(autoBuildMapping),
+                    runtimeMapping?.let { semanticYaml(it) },
+                    semanticYaml(booksMapping),
                 )),
             )
         } finally {
@@ -223,9 +220,7 @@ internal object BuilderToolsReloadPreflight {
         else -> error("Unsupported YAML value in $path")
     }
 
-    private fun requireYamlMapping(path: Path, label: String): MappingNode {
-        require(Files.isRegularFile(path)) { "$label is missing" }
-        val content = Files.readString(path)
+    private fun requireYamlMapping(content: String, label: String): MappingNode {
         // SnakeYAML Engine 3.0.1 can overrun its reader buffer at a split surrogate pair.
         val settings = LoadSettings.builder().setBufferSize(maxOf(1024, content.length + 1)).build()
         val document = Compose(settings).composeString(content).orElse(null)
@@ -488,6 +483,8 @@ internal class BuilderToolsConfigPublicationException(
     val rollbackFailure: Throwable?,
 ) : RuntimeException("Builder-tools configuration publication failed", cause)
 
+internal class BuilderConfigUpdate(val original: ByteArray, val merged: ByteArray)
+
 /**
  * Merge-forwards both live YAML files with best-effort cross-file rollback. Each individual
  * replacement is atomic; if either merge fails, the exact previous bytes are restored.
@@ -495,20 +492,16 @@ internal class BuilderToolsConfigPublicationException(
  */
 internal object BuilderToolsConfigPublication {
     fun publish(prepared: BuilderToolsPreparedConfiguration): () -> Unit {
-        requireBuilderConfigSourcesUnchanged(prepared.sourceHashes)
-        return publish(prepared.dataRoot)
-    }
-
-    /** The returned rollback restores exact pre-publication bytes and permissions. */
-    fun publish(dataRoot: Path): () -> Unit {
-        val paths = listOf(
-            ConfigManager.moduleYamlPath(dataRoot, "builder-tools.yml"),
-            ConfigManager.moduleYamlPath(dataRoot, "auto-build.yml"),
-        )
-        val snapshots = paths.associateWith(::snapshot)
+        val changed = prepared.sourceRevision.firstChanged()
+        require(changed == null) { "Builder-tools configuration changed during preparation: ${changed?.fileName}; retry reload" }
+        val snapshots = linkedMapOf<Path, FileSnapshot>()
         try {
-            BuilderToolsConfig.mergeBundledDefaults(dataRoot)
-            BuildBookSettings.mergeBundledDefaults(dataRoot)
+            for ((path, update) in prepared.configUpdates) {
+                val permissions = runCatching { Files.getPosixFilePermissions(path) }.getOrNull()
+                // Include the current path before writing: an exception can follow a successful replacement.
+                snapshots[path] = FileSnapshot(update.original, permissions)
+                writeExact(path, FileSnapshot(update.merged, permissions))
+            }
         } catch (failure: Throwable) {
             val rollbackFailure = runCatching { restoreAll(snapshots) }.exceptionOrNull()
             throw BuilderToolsConfigPublicationException(failure, rollbackFailure)
@@ -519,7 +512,7 @@ internal object BuilderToolsConfigPublication {
     private fun restoreAll(snapshots: Map<Path, FileSnapshot>) {
         var firstFailure: Throwable? = null
         snapshots.forEach { (path, snapshot) ->
-            runCatching { restore(path, snapshot) }.exceptionOrNull()?.let { failure ->
+            runCatching { writeExact(path, snapshot) }.exceptionOrNull()?.let { failure ->
                 val previous = firstFailure
                 if (previous == null) firstFailure = failure else previous.addSuppressed(failure)
             }
@@ -527,27 +520,17 @@ internal object BuilderToolsConfigPublication {
         firstFailure?.let { throw it }
     }
 
-    private fun snapshot(path: Path): FileSnapshot {
-        require(Files.isRegularFile(path)) { "Builder-tools publication source is missing: ${path.fileName}" }
-        val size = Files.size(path)
-        require(size <= MAX_CONFIG_SNAPSHOT_BYTES) { "Builder-tools configuration is too large: ${path.fileName}" }
-        val permissions = runCatching { Files.getPosixFilePermissions(path) }.getOrNull()
-        val bytes = Files.readAllBytes(path)
-        require(bytes.size.toLong() == size) { "Builder-tools configuration changed while being snapshotted: ${path.fileName}" }
-        return FileSnapshot(bytes, permissions)
-    }
-
-    private fun restore(path: Path, snapshot: FileSnapshot) {
+    private fun writeExact(path: Path, snapshot: FileSnapshot) {
         val parent = checkNotNull(path.parent) { "Builder-tools publication path has no parent" }
-        AtomicFileStore(
+        AtomicFileStore<ByteArray>(
             root = parent,
             relativePath = path.fileName,
-            maxBytes = MAX_CONFIG_SNAPSHOT_BYTES,
-            encode = { bytes -> bytes.copyOf() },
-            decode = { bytes -> bytes.copyOf() },
+            maxBytes = MAX_CONFIG_SNAPSHOT_BYTES.toLong(),
+            encode = { it },
+            decode = { it },
             validate = { restored ->
                 require(restored.contentEquals(snapshot.bytes)) {
-                    "Builder-tools configuration rollback readback differs: ${path.fileName}"
+                    "Builder-tools configuration readback differs: ${path.fileName}"
                 }
             },
         ).write(snapshot.bytes)
@@ -559,29 +542,6 @@ internal object BuilderToolsConfigPublication {
         val permissions: Set<PosixFilePermission>?,
     )
 
-    private const val MAX_CONFIG_SNAPSHOT_BYTES = 4L * 1024L * 1024L
 }
 
-
-/** Publication must use the same operator files that were validated. */
-private fun requireBuilderConfigSourcesUnchanged(expected: Map<Path, String?>) {
-    expected.forEach { (path, hash) ->
-        require(builderConfigSourceHash(path) == hash) {
-            "Builder-tools configuration changed during preparation: ${path.fileName}; retry reload"
-        }
-    }
-}
-
-private fun builderConfigSourceHash(path: Path): String? {
-    if (!Files.isRegularFile(path)) return null
-    val digest = MessageDigest.getInstance("SHA-256")
-    Files.newInputStream(path).use { input ->
-        val buffer = ByteArray(64 * 1024)
-        while (true) {
-            val count = input.read(buffer)
-            if (count < 0) break
-            digest.update(buffer, 0, count)
-        }
-    }
-    return java.util.HexFormat.of().formatHex(digest.digest())
-}
+private const val MAX_CONFIG_SNAPSHOT_BYTES = 4 * 1024 * 1024

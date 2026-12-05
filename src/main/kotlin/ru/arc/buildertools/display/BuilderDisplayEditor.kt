@@ -619,7 +619,7 @@ internal class BuilderDisplayEditor(
     private fun show(player: Player, session: Session, screen: ((() -> Boolean) -> PaperDialogScreen), reopen: (() -> Unit)? = null) {
         val revision = ++session.revision
         session.lastAction = ticks
-        dialogs.open(player, screen { !closed && sessions[player.uniqueId] === session && session.revision == revision && allowed(player) }, reopen, {})
+        dialogs.openInFlow(player, screen { !closed && sessions[player.uniqueId] === session && session.revision == revision && allowed(player) }, reopen)
     }
 
     private fun setMode(player: Player, session: Session, mode: DisplayEditorMode) {

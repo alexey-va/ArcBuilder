@@ -279,9 +279,11 @@ steps and approximately 2 ms per tick. The time limit is checked between native
 calls; a single Bukkit call cannot be interrupted. A step captures one block or
 one exact item prototype. Repeated item prototypes reuse the captured serialized
 metadata rather than serializing it once per block. Confirmation, undo and
-startup rollback use the same sliced boundary. Request identity and current
-player, world, book, slot and selection state are checked before applying a
-deferred result.
+startup rollback use the same sliced boundary. When rollback needs a chunk,
+`BudgetedTaskQueue.await` parks the step until the asynchronous load completes.
+The resumed step checks that the chunk is loaded before touching blocks.
+Request identity and current player, world, book, slot and selection state are
+checked before applying a deferred result.
 
 Gameplay never waits for storage completion on the server thread. Startup and
 manual reload prepare configuration sequentially. Closing a runtime cancels
@@ -714,15 +716,15 @@ placement or its fixed face. Both are strictly typed behavior settings and
 require a runtime-generation replacement. They never enter the appearance-only
 reload exception: an open selection, book preview, or confirmation refuses the
 change as `busy` and keeps the active settings until that state is drained.
-`auto-build.yml` and `system-build-books.yml` are also reload
-inputs: the former is validated and the latter is path/hash checked when the
-candidate is enabled (`src/main/kotlin/ru/arc/buildertools/BuilderToolsReload.kt:103-130`).
+Reload also validates `auto-build.yml` and checks catalogue paths and hashes
+from `system-build-books.yml` when the candidate is enabled. [Reload preflight](src/main/kotlin/ru/arc/buildertools/BuilderToolsReload.kt)
 
-Startup and an accepted reload synchronously read YAML, prepare the full
-catalogue, validate paths and merge missing bundled defaults. Preparation uses
-an isolated staging directory and preserves operator values and unknown keys
-through arc-core's `mergeMissingFromBundled`. Native material checks and runtime
-installation run in the same maintenance call.
+Startup and an accepted administrator reload use `ConfigFileSnapshot` to
+capture the YAML inputs synchronously. Preparation uses those captured bytes
+in an isolated staging directory to build the full catalogue, validate paths,
+and preserve operator values and unknown keys through arc-core's
+`mergeMissingFromBundled`. Native material checks and runtime installation run
+in the same maintenance call.
 `BuilderToolsConfiguration` publishes the prepared in-memory configuration as
 one generation. Books and menus read that generation directly; their getters
 do not reopen files or enter `ConfigManager`'s filesystem-backed lookup.

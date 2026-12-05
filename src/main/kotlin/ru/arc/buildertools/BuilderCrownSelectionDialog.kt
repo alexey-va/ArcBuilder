@@ -186,7 +186,7 @@ internal class BuilderCrownSelectionDialog(
             buttons = buttons,
             columns = 2,
         )
-        dialogs.open(
+        dialogs.openInFlow(
             player,
             screen,
             reopen = { render(player, session, session.revision) },
