@@ -181,7 +181,7 @@ internal class BuilderToolsRuntime(
         worldBookControlsEnabled = config.bookPreviewWorldControlsEnabled,
     )
     internal val closeCompletion = CompletableFuture<Unit>()
-    private val capturedMaximumRange = config.maximumRange
+    private val capturedMaximumRangeSquared = config.maximumRange.let { it * it }
     private val capturedRequireLands = config.requireLands
     private val messages: LocalizedMiniMessage = config.messages()
     private val shop = BuilderShopCoordinator(config, messages)
@@ -197,6 +197,9 @@ internal class BuilderToolsRuntime(
 
         override fun ensureMutable(player: Player, block: Block, placing: Material?) =
             this@BuilderToolsRuntime.ensureMutable(player, block, placing)
+
+        override fun ensureFillPlacement(player: Player, block: Block, material: Material, selection: BuilderSelection) =
+            this@BuilderToolsRuntime.ensureMutable(player, block, material, selection)
 
         override fun createPlan(
             player: Player,
@@ -3205,14 +3208,15 @@ internal class BuilderToolsRuntime(
         }
         try {
             var processed = 0
-            val changes = operation.record.plan.changes
+            val plan = operation.record.plan
+            val changes = plan.changes
             while (processed < config.blocksPerTick && operation.appliedChanges < changes.size) {
                 val change = changes[operation.appliedChanges]
                 val block = block(requireWorld(change.position.worldId), change.position)
-                check(block.blockData.asString == change.beforeBlockData) { "block changed after confirmation" }
                 val before = Bukkit.createBlockData(change.beforeBlockData)
                 val after = Bukkit.createBlockData(change.afterBlockData)
-                ensureMutable(player, block, after.material.takeUnless(Material::isAir))
+                ensureMutable(player, block, after.material.takeUnless(Material::isAir), plan.fillSelection)
+                check(block.blockData.asString == change.beforeBlockData) { "block changed after confirmation" }
                 block.setBlockData(after, false)
                 coreProtect?.logChange(operation.record.playerName, block.location, before, after)
                 operation.appliedChanges++
@@ -3467,7 +3471,7 @@ internal class BuilderToolsRuntime(
                     if (!world.isChunkLoaded(change.position.x shr 4, change.position.z shr 4)) throw BuilderUserFailure("errors.chunk-unloaded")
                     val block = block(world, change.position)
                     val after = Bukkit.createBlockData(change.afterBlockData)
-                    ensureMutable(player, block, after.material.takeUnless(Material::isAir))
+                    ensureMutable(player, block, after.material.takeUnless(Material::isAir), plan.fillSelection)
                     if (block.blockData.asString != change.beforeBlockData) throw BuilderUserFailure("errors.expired")
                     if (!block.type.isAir && !safety.isSafeExisting(block) && !safety.isReplaceable(block)) {
                         throw BuilderUserFailure("errors.expired")
@@ -3554,7 +3558,8 @@ internal class BuilderToolsRuntime(
         startPlanning(player) { _ -> planningTasks.compute {
             val changes = source.plan.changes.asReversed().map { BuilderBlockChange(it.position, it.afterBlockData, it.beforeBlockData) }
             val exchange = BuilderUndoRules.exchangeFor(source.plan)
-            template.copy(changes = changes, costs = exchange.costs, rewards = exchange.rewards).validated(maximum)
+            template.copy(changes = changes, costs = exchange.costs, rewards = exchange.rewards,
+                fillSelection = source.plan.fillSelection).validated(maximum)
         } }
     }
 
@@ -3752,15 +3757,20 @@ internal class BuilderToolsRuntime(
         }
     }
 
-    private fun ensureMutable(player: Player, block: Block, placing: Material? = null) {
-        ensureInRangeAndLoaded(player, block)
+    private fun ensureMutable(player: Player, block: Block, placing: Material? = null, fillSelection: BuilderSelection? = null) {
+        ensureInRangeAndLoaded(player, block, fillSelection)
         ensureProtected(player, block, placing)
         if (!block.world.worldBorder.isInside(block.location)) throw blockRejection("errors.protection", "world_border", block)
     }
 
-    private fun ensureInRangeAndLoaded(player: Player, block: Block) {
+    private fun ensureInRangeAndLoaded(player: Player, block: Block, fillSelection: BuilderSelection? = null) {
         if (!block.world.isChunkLoaded(block.x shr 4, block.z shr 4)) throw blockRejection("errors.chunk-unloaded", "chunk_unloaded", block)
-        if (player.world.uid != block.world.uid || player.location.distanceSquared(block.location.clone().add(0.5, 0.5, 0.5)) > capturedMaximumRange * capturedMaximumRange) {
+        val inRange = player.world.uid == block.world.uid && player.location.let { location ->
+            val distanceSquared = fillSelection?.distanceSquaredTo(location.x, location.y, location.z)
+                ?: location.distanceSquared(block.location.clone().add(0.5, 0.5, 0.5))
+            distanceSquared <= capturedMaximumRangeSquared
+        }
+        if (!inRange) {
             throw blockRejection("errors.too-far", "out_of_range", block)
         }
     }

@@ -166,6 +166,8 @@ data class BuilderPlan(
     val skippedUnsafeBlocks: Int = 0,
     // Nullable so existing journal records retain the original inventory-free MOVE contract.
     val moveDeconstruction: BuilderMoveDeconstruction? = null,
+    // Keep the fill bounds with its inverse even when the player changes selection or reconnects.
+    val fillSelection: BuilderSelection? = null,
 ) {
     fun validated(maxChanges: Int = ABSOLUTE_MAX_CHANGES): BuilderPlan = apply {
         require(changes.size in 1..maxChanges.coerceAtMost(ABSOLUTE_MAX_CHANGES)) {
@@ -173,6 +175,17 @@ data class BuilderPlan(
         }
         require(changes.map { it.position }.toSet().size == changes.size) {
             "Builder-tools plan contains duplicate block positions"
+        }
+        fillSelection?.let { selection ->
+            require(kind == BuilderPlanKind.FILL || kind == BuilderPlanKind.UNDO) {
+                "Only a fill or its undo may declare fill bounds"
+            }
+            selection.validated(maxAxis = 100, maxScanVolume = 1_000_000L)
+            require(changes.all { change ->
+                val position = change.position
+                position.worldId == selection.worldId && position.x in selection.minX..selection.maxX &&
+                    position.y in selection.minY..selection.maxY && position.z in selection.minZ..selection.maxZ
+            }) { "Builder-tools plan changes are outside the fill bounds" }
         }
         require(kind == BuilderPlanKind.MOVE || moveDeconstruction == null) {
             "Only a move may declare deconstructed destination blocks"
@@ -357,6 +370,7 @@ data class BuilderSelection(
     fun validated(maxAxis: Int, maxScanVolume: Long): BuilderSelection = apply {
         first.validated()
         second.validated()
+        require(first.worldId == second.worldId) { "Builder-tools selection cannot cross worlds" }
         require(maxOf(sizeX, sizeY, sizeZ) <= maxAxis) { "selection-axis" }
         require(volume <= maxScanVolume) { "selection-volume" }
     }

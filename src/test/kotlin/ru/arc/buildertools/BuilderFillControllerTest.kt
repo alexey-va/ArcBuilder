@@ -193,7 +193,8 @@ private class FillHarness(
                 if (!mutable) throw FillFailure("errors.protection")
             }
 
-            override fun ensurePlacement(player: Player, block: Block, material: Material) {
+            override fun ensureFillPlacement(player: Player, block: Block, material: Material, selection: BuilderSelection) {
+                selection shouldBe this@FillHarness.selection
                 placementMaterials += material
                 ensureMutable(player, block)
             }

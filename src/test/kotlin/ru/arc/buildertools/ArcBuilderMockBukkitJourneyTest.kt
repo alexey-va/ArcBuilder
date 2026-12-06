@@ -1181,6 +1181,56 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
         }
     }
 
+    test("large fill and its undo use distance to the selected region") {
+        strictMockBukkit(open = { ArcBuilderJourney.open() }) { journey ->
+            val player = journey.builder("WideFillBuilder", GameMode.SURVIVAL)
+            player.addAttachment(journey.plugin, "arcbuild.selection.size.100", true)
+            val world = journey.world
+            val near = Location(world, 0.5, 64.0, 1.5)
+            val far = Location(world, -65.5, 64.0, 1.5)
+            for (chunkX in 0..4) world.loadChunk(chunkX, 0)
+            for (x in 0..78) world.getBlockAt(x, 64, 0).type = Material.DIRT
+            val target = world.getBlockAt(79, 64, 0)
+            player.teleport(near)
+            player.inventory.setItemInMainHand(ItemStack(Material.ECHO_SHARD))
+            player.performCommand("builder wand") shouldBe true
+            journey.select(player, world, player.inventory.itemInMainHand, 0, 64, 0, 79, 64, 0)
+            player.inventory.addItem(ItemStack(Material.STONE))
+
+            fun feedback() = generateSequence { player.nextComponentMessage() }.joinToString(" | ") {
+                PlainTextComponentSerializer.plainText().serialize(it)
+            }
+
+            feedback()
+            player.teleport(far)
+            journey.command(player, "builder fill stone") shouldBe true
+            feedback() shouldContain "Подойдите ближе"
+            journey.renderer.plans[player.uniqueId] shouldBe null
+
+            player.teleport(near)
+            journey.command(player, "builder fill stone") shouldBe true
+            checkNotNull(journey.renderer.plans[player.uniqueId]) { feedback() }.changes.size shouldBe 1
+            target.type shouldBe Material.AIR
+            feedback()
+            player.teleport(far)
+            journey.command(player, "builder confirm") shouldBe true
+            feedback() shouldContain "Подойдите ближе"
+            target.type shouldBe Material.AIR
+            journey.amount(player, Material.STONE) shouldBe 1
+
+            player.teleport(near)
+            journey.command(player, "builder confirm") shouldBe true
+            journey.awaitSettled(player) { target.type == Material.STONE }
+            journey.amount(player, Material.STONE) shouldBe 0
+            world.getBlockAt(78, 64, 0).type shouldBe Material.DIRT
+
+            journey.command(player, "builder undo") shouldBe true
+            journey.command(player, "builder confirm") shouldBe true
+            journey.awaitSettled(player) { target.type == Material.AIR }
+            journey.amount(player, Material.STONE) shouldBe 1
+        }
+    }
+
     test("completion preserves feature permissions argument positions and case insensitive prefixes") {
         strictMockBukkit(open = { ArcBuilderJourney.open() }) { journey ->
             val queries = listOf(

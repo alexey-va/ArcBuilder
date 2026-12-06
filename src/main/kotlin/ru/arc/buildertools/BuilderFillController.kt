@@ -8,7 +8,7 @@ import java.util.concurrent.CompletableFuture
  * Captures native fill targets in bounded server-thread slices.
  *
  * Planning never changes the world. It records only safe replaceable targets,
- * checks Lands/range/border access through [BuilderPlanningHost.ensureMutable], and
+ * checks Lands/range/border access through [BuilderPlanningHost.ensureFillPlacement], and
  * charges exact vanilla items in survival while keeping creative free.
  */
 internal class BuilderFillController(
@@ -44,7 +44,7 @@ internal class BuilderFillController(
             val block = world.getBlockAt(position.x, position.y, position.z)
             val before = block.blockData.asString
             if (before == afterString || !safety.isReplaceable(block)) return@capture false
-            host.ensurePlacement(player, block, after.material)
+            host.ensureFillPlacement(player, block, after.material, selection)
             changes += BuilderBlockChange(position, before, afterString)
             if (changes.size > maximumChanges) host.fail("errors.selection-too-large")
             false
@@ -52,7 +52,9 @@ internal class BuilderFillController(
             requireCurrentBuilderPlanning(current)
             if (changes.isEmpty()) host.fail("errors.nothing-to-change")
             val costs = cost?.let { listOf(it.copy(amount = Math.multiplyExact(it.amount, changes.size))) }.orEmpty()
-            host.createPlanAsync(player, BuilderPlanKind.FILL, changes, costs)
+            host.createPlanAsync(player, BuilderPlanKind.FILL, changes, costs).thenApply { plan ->
+                plan.copy(fillSelection = selection)
+            }
         }
     }
 }

@@ -35,6 +35,8 @@ internal interface BuilderPlanningHost : BuilderPlanningTasks {
     fun ensureMutable(player: Player, block: Block, placing: Material? = null)
     fun ensurePlacement(player: Player, block: Block, material: Material) =
         ensureMutable(player, block, material)
+    fun ensureFillPlacement(player: Player, block: Block, material: Material, selection: BuilderSelection) =
+        ensurePlacement(player, block, material)
     fun createPlan(
         player: Player,
         kind: BuilderPlanKind,
