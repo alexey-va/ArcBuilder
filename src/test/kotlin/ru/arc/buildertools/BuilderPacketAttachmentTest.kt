@@ -75,6 +75,113 @@ class BuilderPacketAttachmentTest : FunSpec({
         gateway.visibleIds shouldBe setOf(10, 11, 12)
     }
 
+    test("an exhausted budget probes a bounded rotating part of a 4096-display preview") {
+        val channel = FakePreviewChannel()
+        val gateway = RecordingPreviewGateway()
+        val attachment = BuilderPacketAttachment(channel, gateway, Logger.getAnonymousLogger())
+        val displays = (1000 until 5096).map(::display)
+        var snapshotReads = 0
+        val snapshot = object : AbstractList<BuilderPacketDisplay>() {
+            override val size = displays.size
+            override fun get(index: Int): BuilderPacketDisplay {
+                snapshotReads++
+                return displays[index]
+            }
+        }
+        gateway.displayAdmissions += List(displays.size * 3) { VisualPacketAdmission.VIEWER_RATE }
+
+        attachment.submit(snapshot)
+        gateway.runImmediate()
+        repeat(2) { gateway.runRetry() }
+
+        gateway.displayAttempts.size shouldBe 24
+        gateway.displayAttempts shouldBe (1000 until 1024).toList()
+        snapshotReads shouldBe displays.size
+        gateway.retryTasks.size shouldBe 1
+
+        gateway.displayAdmissions.clear()
+        gateway.runRetry()
+
+        gateway.visible shouldBe displays.associateBy(BuilderPacketDisplay::entityId)
+        gateway.retryTasks shouldBe emptyList()
+    }
+
+    test("a small metadata update fits alongside a large backlog of deferred spawns") {
+        val gateway = EncodedFrameBudgetGateway()
+        val attachment = BuilderPacketAttachment(gateway.channel, gateway, Logger.getAnonymousLogger())
+        val original = display(1)
+        attachment.submit(listOf(original))
+        gateway.runImmediate()
+
+        val updated = original.copy(glowing = false)
+        gateway.remainingPackets = 1
+        val attemptStart = gateway.trace.size
+        attachment.submit((100 until 140).map(::display) + updated)
+        gateway.runImmediate()
+
+        gateway.trace.drop(attemptStart).size shouldBe 9
+        gateway.visible.values.toList() shouldBe listOf(RecordedNativePart(updated))
+        gateway.remainingPackets shouldBe 0
+        gateway.retryTasks.size shouldBe 1
+    }
+
+    test("a newer revision keeps the retry position and only sends its latest candidate state") {
+        val gateway = EncodedFrameBudgetGateway()
+        val attachment = BuilderPacketAttachment(gateway.channel, gateway, Logger.getAnonymousLogger())
+        val original = (100 until 140).map(::display)
+        gateway.remainingPackets = 0
+        attachment.submit(original)
+        gateway.runImmediate()
+
+        val next = original[8].copy(x = 12.0)
+        val revised = listOf(display(99)) + original.drop(1).map { if (it.entityId == next.entityId) next else it }
+        attachment.submit(revised)
+        gateway.remainingPackets = 2
+        gateway.runRetry()
+
+        gateway.visible.values.toList() shouldBe listOf(RecordedNativePart(next))
+        gateway.retryTasks.size shouldBe 1
+        gateway.remainingPackets = Int.MAX_VALUE
+        gateway.runRetry()
+        gateway.visible shouldBe revised.associate { it.entityId to RecordedNativePart(it) }
+        gateway.retryTasks shouldBe emptyList()
+    }
+
+    test("connection-wide pressure stops the pass and preserves the pending candidates") {
+        val channel = FakePreviewChannel()
+        val gateway = RecordingPreviewGateway()
+        val attachment = BuilderPacketAttachment(channel, gateway, Logger.getAnonymousLogger())
+        gateway.displayAdmissions += listOf(VisualPacketAdmission.CHANNEL_BACKPRESSURE, VisualPacketAdmission.STARTING)
+        val displays = (100 until 120).map(::display)
+        attachment.submit(displays)
+        gateway.runImmediate()
+        gateway.runRetry()
+
+        gateway.displayAttempts shouldBe listOf(100, 100)
+        gateway.retryTasks.size shouldBe 1
+        gateway.runRetry()
+        gateway.visible shouldBe displays.associateBy(BuilderPacketDisplay::entityId)
+        gateway.retryTasks shouldBe emptyList()
+    }
+
+    test("a failed cleanup flush cannot hide a retained display after a revision changes") {
+        val gateway = EncodedFrameBudgetGateway()
+        val attachment = BuilderPacketAttachment(gateway.channel, gateway, Logger.getAnonymousLogger())
+        val original = display(1)
+        attachment.submit(listOf(original))
+        gateway.runImmediate()
+
+        gateway.failNextFlush = true
+        attachment.submit(emptyList())
+        gateway.runImmediate()
+        gateway.visible shouldBe emptyMap()
+        attachment.submit(listOf(original))
+        gateway.runRetry()
+
+        gateway.visible.values.toList() shouldBe listOf(RecordedNativePart(original))
+        gateway.retryTasks shouldBe emptyList()
+    }
+
     test("one compact admission keeps all twelve old parts or publishes all twelve latest parts") {
         val original = compactFrame(4)
         val intermediate = compactFrame(5)

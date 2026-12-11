@@ -2,9 +2,14 @@ package ru.arc.buildertools
 
 import org.bukkit.Bukkit
 import org.bukkit.Location
+import org.bukkit.plugin.Plugin
+import org.bukkit.plugin.ServicePriority
 import ru.arc.util.Logging.warn
 import ru.ruscrafting.onboarding.api.OnboardingBuildProgressService
 import ru.ruscrafting.onboarding.api.OnboardingBuildProgressService.Stage
+import ru.ruscrafting.onboarding.api.OnboardingBuildStatusService
+import ru.ruscrafting.onboarding.api.OnboardingBuildStatusService.Snapshot
+import ru.ruscrafting.onboarding.api.OnboardingBuildStatusService.State
 import java.util.UUID
 
 /** Main-thread optional quest integration; its persistence failure never undoes a build. */
@@ -21,6 +26,19 @@ internal object BuilderOnboardingProgressBridge {
     fun started(project: BuilderConstructionProjectRecord) = recordProject(project, Stage.BUILD_STARTED)
 
     fun completed(project: BuilderConstructionProjectRecord) = recordProject(project, Stage.BUILD_COMPLETED)
+
+    fun registerStatusIfAvailable(
+        plugin: Plugin,
+        loadedProject: (UUID) -> BuilderConstructionProjectRecord?,
+    ): AutoCloseable? {
+        // Older ARC hosts have the progress API but do not yet own the status type.
+        try {
+            Class.forName("ru.ruscrafting.onboarding.api.OnboardingBuildStatusService", false, javaClass.classLoader)
+        } catch (_: ClassNotFoundException) {
+            return null
+        }
+        return BuilderOnboardingBuildStatus.register(plugin, loadedProject)
+    }
 
     fun record(
         playerId: UUID,
@@ -47,8 +65,7 @@ internal object BuilderOnboardingProgressBridge {
     }
 
     private fun recordProject(project: BuilderConstructionProjectRecord, stage: Stage) {
-        if (project.instantBuildRequestedBy != null) return
-        val anchor = project.siteAnchor ?: project.plan.changes.firstOrNull()?.position ?: return
+        val anchor = project.onboardingAnchor() ?: return
         recordAt(project.playerId, stage, anchor, project.projectId)
     }
 
@@ -64,3 +81,38 @@ internal object BuilderOnboardingProgressBridge {
         warn("Builder onboarding observation failed: player={}, stage={}, operation={}", playerId, stage, operationId, failure)
     }
 }
+
+private object BuilderOnboardingBuildStatus {
+    fun register(plugin: Plugin, loadedProject: (UUID) -> BuilderConstructionProjectRecord?): AutoCloseable {
+        val services = plugin.server.servicesManager
+        val provider = OnboardingBuildStatusService { playerId, operationId ->
+            check(Bukkit.isPrimaryThread()) { "Builder onboarding status requires the Paper thread" }
+            loadedProject(operationId)?.takeIf { it.playerId == playerId }?.snapshot()
+        }
+        services.register(OnboardingBuildStatusService::class.java, provider, plugin, ServicePriority.Normal)
+        return AutoCloseable { services.unregister(OnboardingBuildStatusService::class.java, provider) }
+    }
+
+    private fun BuilderConstructionProjectRecord.snapshot(): Snapshot? {
+        val anchor = onboardingAnchor() ?: return null
+        val world = Bukkit.getWorld(anchor.worldId) ?: return null
+        val status = when (state) {
+            BuilderConstructionProjectState.WAITING_MATERIALS -> State.WAITING_MATERIALS
+            BuilderConstructionProjectState.WAITING_OUTPUT_SPACE -> State.WAITING_OUTPUT_SPACE
+            BuilderConstructionProjectState.PAUSED -> State.PAUSED
+            BuilderConstructionProjectState.RECOVERY_REQUIRED -> State.RECOVERY_REQUIRED
+            BuilderConstructionProjectState.COMPLETED -> if (completionFinalizedAtMillis == null) State.ACTIVE else State.COMPLETED
+            BuilderConstructionProjectState.CANCELLED -> State.CANCELLED
+            BuilderConstructionProjectState.PREPARED,
+            BuilderConstructionProjectState.ACTIVE,
+            BuilderConstructionProjectState.INPUT_PREPARED,
+            BuilderConstructionProjectState.WORLD_PREPARED,
+            BuilderConstructionProjectState.OUTPUT_PENDING,
+            BuilderConstructionProjectState.DELIVERING_OUTPUT -> State.ACTIVE
+        }
+        return Snapshot(status, world.name, anchor.x, anchor.z)
+    }
+}
+
+private fun BuilderConstructionProjectRecord.onboardingAnchor(): BuilderBlockPos? =
+    if (instantBuildRequestedBy == null) siteAnchor ?: plan.changes.firstOrNull()?.position else null

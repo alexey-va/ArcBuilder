@@ -9,7 +9,7 @@ plugins {
 }
 
 group = "ru.ruscrafting"
-version = "1.0.116"
+version = "1.0.117"
 description = "Survival-friendly builder tools for RusCrafting"
 
 val integrationTestSourceSet = sourceSets.create("integrationTest") {
@@ -44,7 +44,7 @@ dependencies {
     implementation("org.snakeyaml:snakeyaml-engine:3.0.1")
     implementation("ru.ruscrafting.arc:arc-core-sql:2.7.90")
     compileOnly("ru.ruscrafting.arc:arc-core-paper-api:2.7.90")
-    compileOnly("ru.ruscrafting.arc:arc-onboarding-api:0.1.0")
+    compileOnly("ru.ruscrafting.arc:arc-onboarding-api:0.1.6")
     compileOnly("ru.ruscrafting.arc:arc-staff-spells-api:0.1.3")
     implementation("com.google.code.gson:gson:2.11.0")
     implementation("com.jeff-media:custom-block-data:2.2.4")
@@ -74,7 +74,7 @@ dependencies {
     testImplementation("org.junit.jupiter:junit-jupiter-api:6.0.3")
     testImplementation("ru.ruscrafting.arc:arc-core-paper-testing:2.7.90")
     testImplementation("ru.ruscrafting.arc:arc-core-paper-api:2.7.90")
-    testImplementation("ru.ruscrafting.arc:arc-onboarding-api:0.1.0")
+    testImplementation("ru.ruscrafting.arc:arc-onboarding-api:0.1.6")
     testImplementation("ru.ruscrafting.arc:arc-staff-spells-api:0.1.3")
     testImplementation("com.sk89q.worldedit:worldedit-bukkit:7.3.18")
     testImplementation("com.github.Slimefun:Slimefun4:4.10")
@@ -139,6 +139,7 @@ tasks {
         exclude("ru/arc/paper/scene/PaperSceneEntityInfoServiceProvider*.class")
         exclude("ru/arc/paper/api/**")
         exclude("ru/arc/staffspells/api/**")
+        exclude("ru/ruscrafting/onboarding/api/**")
         exclude("ru/arc/paper/sql/PaperSqlServiceProvider*.class")
         exclude("ru/arc/paper/sql/SharedPaperSqlService*.class")
         exclude("ru/arc/paper/redis/PaperRedisServiceProvider*.class")
@@ -152,8 +153,8 @@ tasks {
 }
 
 // E2E uses the same separate service provider and API owner as production.
-val e2eArcVersion = "1.4.500"
-val e2eArcSha256 = "0e3d47293f164d33bb559c3934884624291a0b9ee410323a3529a440bb9badba"
+val e2eArcVersion = "1.4.572"
+val e2eArcSha256 = "ce0d1961f3ce96c07cd883c76a7e6fd34f85f60bf50d700e5851227cce5270f8"
 val e2eArcCoreVersion = "0.1.28"
 val e2eArcCoreSha256 = "fb136467b825648025322f9252cd203874ac7864dc769112932380015a57466a"
 val e2eArcJar = providers.gradleProperty("e2eArcJar").map { project.file(it) }
@@ -202,9 +203,12 @@ val prepareE2eRuntimeArtifacts = tasks.register("prepareE2eRuntimeArtifacts") {
         require(arcEntries.none { it.startsWith("ru/arc/paper/schematics/") }) {
             "The schematic implementation belongs to ArcCore, not ARC"
         }
-        require("ru/ruscrafting/onboarding/api/OnboardingBuildProgressService.class" in arcEntries &&
-            "ru/ruscrafting/onboarding/api/OnboardingBuildProgressService\$Stage.class" in arcEntries) {
-            "ARC must provide the onboarding progress API and stage enum consumed by ArcBuilder"
+        val onboardingTypes = listOf(
+            "OnboardingBuildProgressService", "OnboardingBuildProgressService\$Stage",
+            "OnboardingBuildStatusService", "OnboardingBuildStatusService\$State", "OnboardingBuildStatusService\$Snapshot",
+        )
+        require(onboardingTypes.all { "ru/ruscrafting/onboarding/api/$it.class" in arcEntries }) {
+            "ARC must provide the onboarding progress and build status APIs used by ArcBuilder"
         }
         require("ru/arc/staffspells/api/QuestGuidanceHudService.class" in arcEntries &&
             "ru/arc/staffspells/api/QuestGuidanceHudService\$Source.class" in arcEntries) {

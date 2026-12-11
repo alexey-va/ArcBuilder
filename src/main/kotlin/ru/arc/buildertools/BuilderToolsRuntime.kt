@@ -4475,6 +4475,9 @@ internal class BuilderToolsRuntime(
 
     internal fun isPlayerLeaseActive(playerId: UUID): Boolean = operationLocks.isPlayerLocked(playerId)
 
+    internal fun loadedConstructionProject(operationId: UUID): BuilderConstructionProjectRecord? =
+        if (closed) null else constructionProjects[operationId]
+
     internal fun reloadBlocker(): BuilderToolsReloadBlocker? {
         val bookHealth = books.health()
         return when {

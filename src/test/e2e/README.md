@@ -1,30 +1,31 @@
 # Real Paper tests
 
-Use Java 25 with the pinned runtime pair: ARC `1.4.500` and ArcCore `0.1.27`.
-Pass the published ARC production JAR explicitly:
+Use Java 25 with ARC `1.4.572` and ArcCore `0.1.28`.
+Pass the published ARC production JAR with `-Pe2eArcJar`.
 
 ```bash
-./gradlew prepareE2eRuntimeArtifacts -Pe2eArcJar=/absolute/path/ARC-1.4.500.jar
-./gradlew plugwrightTest -Pe2eArcJar=/absolute/path/ARC-1.4.500.jar
+./gradlew prepareE2eRuntimeArtifacts -Pe2eArcJar=/absolute/path/ARC-1.4.572.jar
+./gradlew plugwrightTest -Pe2eArcJar=/absolute/path/ARC-1.4.572.jar
 ```
 
-The preparation task resolves the non-transitive `ru.ruscrafting:ArcCore:0.1.27`
+The preparation task resolves the non-transitive `ru.ruscrafting:ArcCore:0.1.28`
 artifact from the configured Maven repository. It checks both plugin versions,
 their pinned SHA-256 values and shared schematic API ownership, then stages
 `build/e2e-runtime/ARC.jar` and `ArcCore.jar`. An explicit
-`-Pe2eArcCoreJar=/absolute/path/ArcCore-0.1.27.jar` uses the same validation for a
+`-Pe2eArcCoreJar=/absolute/path/ArcCore-0.1.28.jar` uses the same validation for a
 local candidate. No plugin JAR is resolved during ordinary build configuration.
 Preparation does not launch Paper, Node, clients, or external services.
 
-The ARC fixture must own `QuestGuidanceHudService` and its `Source` enum,
+The ARC fixture owns the onboarding progress and build status APIs used by
+ArcBuilder. It also owns `QuestGuidanceHudService` and its `Source` enum,
 including `setSuppressed(Plugin, UUID, String, boolean)` from HUD API `0.1.3`.
 The preparation task rejects missing contract classes before Paper starts.
 The pinned artifact checksums are:
 
 | Artifact | SHA-256 |
 | --- | --- |
-| ARC `1.4.500` | `0e3d47293f164d33bb559c3934884624291a0b9ee410323a3529a440bb9badba` |
-| ArcCore `0.1.27` | `1fdb6c9159b5302bf2aed90f6bbab80ffc5124ddb3a284510438117ba1f0c691` |
+| ARC `1.4.572` | `ce0d1961f3ce96c07cd883c76a7e6fd34f85f60bf50d700e5851227cce5270f8` |
+| ArcCore `0.1.28` | `fb136467b825648025322f9252cd203874ac7864dc769112932380015a57466a` |
 
 Plugwright installs both staged plugins separately, downloads its pinned Node
 22.14.0 runner, Paper 1.21.11, PacketEvents 2.12.1, LuckPerms 5.5.17 and

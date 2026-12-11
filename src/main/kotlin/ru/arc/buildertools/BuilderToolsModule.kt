@@ -25,6 +25,7 @@ object BuilderToolsModule : PluginModule, CommandExecutor, TabCompleter {
     private var runtime: BuilderToolsRuntime? = null
     private var reloadService: BuilderToolsReloadService<BuilderToolsPreparedConfiguration, BuilderToolsRuntime>? = null
     private var messages: LocalizedMiniMessage? = null
+    private var onboardingBuildStatus: AutoCloseable? = null
     @Volatile private var reloadFailedClosed: Boolean = false
     private var nativeClose = CompletableFuture.completedFuture(Unit)
 
@@ -53,6 +54,9 @@ object BuilderToolsModule : PluginModule, CommandExecutor, TabCompleter {
                 BuilderToolsConfiguration.install(candidate)
             },
         )
+        onboardingBuildStatus = BuilderOnboardingProgressBridge.registerStatusIfAvailable(ARC.instance) { operationId ->
+            runtime?.loadedConstructionProject(operationId)
+        }
         if (initialRuntime == null) {
             info("Builder tools disabled by configuration")
             return
@@ -68,6 +72,8 @@ object BuilderToolsModule : PluginModule, CommandExecutor, TabCompleter {
                 if (failure == null) failure = error else failure!!.addSuppressed(error)
             }
         }
+        attempt { onboardingBuildStatus?.close() }
+        onboardingBuildStatus = null
         attempt { BuildBookEditorGui.close() }
         attempt { reloadService?.close() ?: previous?.close() }
         attempt { BuildingManager.clearPreviews() }

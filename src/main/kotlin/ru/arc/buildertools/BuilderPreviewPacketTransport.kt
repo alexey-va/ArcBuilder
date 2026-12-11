@@ -172,6 +172,7 @@ internal fun builderDisplayUpdatePacketTransaction(
 }
 
 internal const val MAX_COMPACT_PREVIEW_DISPLAYS = 24
+private const val MAX_PREVIEW_RATE_DEFERRALS_PER_DRAIN = 8
 
 internal fun builderDisplayFrameIsCleanup(transaction: List<PacketWrapper<*>>): Boolean =
     transaction.all { it is WrapperPlayServerDestroyEntities }
@@ -270,12 +271,21 @@ internal class BuilderPacketAttachment(
     private val admitted = linkedMapOf<Int, BuilderPacketDisplay>()
     private val uncertain = linkedSetOf<Int>()
     private val forcedResetIds = linkedSetOf<Int>()
-    private var nextCandidateId: Int? = null
+    private var progressiveWork: ProgressiveWork? = null
+    private var preferUpdate = true
     private var failureLogged = false
 
     override val identity: Any = Any()
 
     private data class FrameReceipt(val revision: Long, val displays: List<BuilderPacketDisplay>)
+
+    private class ProgressiveWork(
+        val revision: Long,
+        val desired: Map<Int, BuilderPacketDisplay>,
+        var staleIds: List<Int>,
+        val updates: ArrayDeque<Int>,
+        val spawns: ArrayDeque<Int>,
+    )
 
     fun accepts(channel: Any): Boolean = !closed && !terminated && channelRef.get() === channel
 
@@ -364,96 +374,121 @@ internal class BuilderPacketAttachment(
         val (snapshot, revision, resets) = synchronized(lock) {
             Triple(latestDesired, desiredRevision, pendingResets).also { pendingResets = mutableListOf() }
         }
-        val desired = snapshot.associateBy(BuilderPacketDisplay::entityId)
         resets.forEach(forcedResetIds::addAll)
         if (compactFrames) {
-            drainCompact(channel, desired, revision)
-            return
+            drainCompact(channel, snapshot.associateBy(BuilderPacketDisplay::entityId), revision)
+        } else {
+            val work = progressiveWork?.takeIf { it.revision == revision } ?: prepareProgressive(snapshot, revision)
+            drainProgressive(channel, work)
         }
-        var shouldRetry = false
-        var terminalAdmission = false
+    }
 
-        val staleIds = (admitted.keys + uncertain + forcedResetIds).filter { id ->
-                val shown = admitted[id]
-                id in forcedResetIds || id in uncertain ||
-                    (shown != desired[id] && !shown.hasSameIdentity(desired[id]))
-            }.distinct()
-        if (staleIds.isNotEmpty()) {
-            try {
-                when (gateway.destroy(channel, staleIds)) {
-                    VisualPacketAdmission.ALLOWED -> {
-                        gateway.flush(channel)
-                        staleIds.forEach { id ->
-                            admitted.remove(id)
-                            uncertain.remove(id)
-                            forcedResetIds.remove(id)
-                        }
-                    }
-                    VisualPacketAdmission.CHANNEL_BACKPRESSURE -> shouldRetry = true
-                    VisualPacketAdmission.CLOSED -> terminalAdmission = true
-                    VisualPacketAdmission.STARTING,
-                    VisualPacketAdmission.VIEWER_RATE,
-                    VisualPacketAdmission.SERVER_RATE -> shouldRetry = true
+    private fun prepareProgressive(snapshot: List<BuilderPacketDisplay>, revision: Long): ProgressiveWork {
+        val desired = snapshot.associateBy(BuilderPacketDisplay::entityId)
+        val stale = linkedSetOf<Int>()
+        admitted.forEach { (id, shown) -> if (!shown.hasSameIdentity(desired[id])) stale += id }
+        stale += uncertain
+        stale += forcedResetIds
+        val updates = linkedSetOf<Int>()
+        val spawns = linkedSetOf<Int>()
+        desired.forEach { (id, display) ->
+            val shown = admitted[id]
+            if (shown == null || id in stale) spawns += id
+            else if (shown != display) updates += id
+        }
+        val work = ProgressiveWork(revision, desired, stale.toList(),
+            retainPending(progressiveWork?.updates, updates), retainPending(progressiveWork?.spawns, spawns))
+        retained = desired.size + stale.count { it !in desired }
+        progressiveWork = work
+        return work
+    }
+
+    private fun retainPending(previous: ArrayDeque<Int>?, candidates: MutableSet<Int>): ArrayDeque<Int> {
+        // Keep the surviving queue positions so new revisions cannot starve the tail.
+        val next = ArrayDeque<Int>(candidates.size)
+        previous?.forEach { id -> if (candidates.remove(id)) next.addLast(id) }
+        next.addAll(candidates)
+        return next
+    }
+
+    private fun drainProgressive(channel: Any, work: ProgressiveWork) {
+        // Do not add replacements until stale IDs have actually been cleaned up.
+        if (work.staleIds.isNotEmpty()) {
+            val admission = try {
+                gateway.destroy(channel, work.staleIds).also {
+                    if (it == VisualPacketAdmission.ALLOWED) gateway.flush(channel)
                 }
             } catch (failure: Exception) {
+                uncertain += work.staleIds
                 logFailure(failure)
-                if (!isOpen(channel)) {
-                    terminate()
+                if (!isOpen(channel)) terminate() else finishDrain(work.revision, shouldRetry = true)
+                return
+            }
+            when (admission) {
+                VisualPacketAdmission.ALLOWED -> {
+                    work.staleIds.forEach { id ->
+                        admitted.remove(id)
+                        uncertain.remove(id)
+                        forcedResetIds.remove(id)
+                    }
+                    work.staleIds = emptyList()
+                    retained = work.desired.size
+                }
+                VisualPacketAdmission.CLOSED -> { terminate(); return }
+                else -> {
+                    finishDrain(work.revision, shouldRetry = true)
                     return
                 }
-                shouldRetry = true
             }
         }
 
-        // Do not add replacements until stale IDs have actually been cleaned up.
-        val cleanupStillPending = staleIds.any { it in admitted || it in uncertain || it in forcedResetIds }
-        if (!cleanupStillPending && !terminalAdmission) {
-            val candidates = desired.values.filter {
-                admitted[it.entityId] != it && it.entityId !in uncertain
-            }
-            if (candidates.isNotEmpty()) {
-                val start = candidates.indexOfFirst { it.entityId == nextCandidateId }.let { if (it < 0) 0 else it }
-                val rotated = candidates.drop(start) + candidates.take(start)
-                var nextCursor: Int? = null
-                rotated.forEachIndexed { index, display ->
-                    try {
-                        val shown = admitted[display.entityId]
-                        val admission = when {
-                            shown.isGlowOnlyUpdate(display) -> gateway.glow(channel, display)
-                            shown != null && shown.hasSameIdentity(display) -> gateway.update(channel, shown, display)
-                            else -> gateway.display(channel, display)
-                        }
-                        when (admission) {
-                            VisualPacketAdmission.ALLOWED -> {
-                                gateway.flush(channel)
-                                admitted[display.entityId] = display
-                                uncertain.remove(display.entityId)
-                            }
-                            VisualPacketAdmission.CHANNEL_BACKPRESSURE,
-                            VisualPacketAdmission.STARTING,
-                    VisualPacketAdmission.VIEWER_RATE,
-                            VisualPacketAdmission.SERVER_RATE -> shouldRetry = true
-                            VisualPacketAdmission.CLOSED -> terminalAdmission = true
-                        }
-                    } catch (failure: Exception) {
-                        // A failed write may have reached the client; destroy and replay it safely.
-                        uncertain += display.entityId
-                        logFailure(failure)
-                        if (!isOpen(channel)) {
-                            terminate()
-                            return
-                        }
-                        shouldRetry = true
-                    }
-                    if (nextCursor == null) nextCursor = rotated[(index + 1) % rotated.size].entityId
+        var updatesLeft = work.updates.size
+        var spawnsLeft = work.spawns.size
+        var deferralsLeft = MAX_PREVIEW_RATE_DEFERRALS_PER_DRAIN
+        while (deferralsLeft > 0 && (updatesLeft > 0 || spawnsLeft > 0)) {
+            // Smaller updates can fit after a spawn denial. Rotate both queues and try each ID once per pass.
+            val update = updatesLeft > 0 && (spawnsLeft == 0 || preferUpdate)
+            val queue = if (update) work.updates else work.spawns
+            if (update) updatesLeft-- else spawnsLeft--
+            preferUpdate = !update
+            val id = queue.removeFirst()
+            val display = work.desired.getValue(id)
+            try {
+                val shown = admitted[id]
+                val admission = when {
+                    shown.isGlowOnlyUpdate(display) -> gateway.glow(channel, display)
+                    shown != null -> gateway.update(channel, shown, display)
+                    else -> gateway.display(channel, display)
                 }
-                nextCandidateId = nextCursor
+                when (admission) {
+                    VisualPacketAdmission.ALLOWED -> {
+                        gateway.flush(channel)
+                        admitted[id] = display
+                    }
+                    VisualPacketAdmission.VIEWER_RATE, VisualPacketAdmission.SERVER_RATE -> {
+                        queue.addLast(id)
+                        deferralsLeft--
+                    }
+                    VisualPacketAdmission.CHANNEL_BACKPRESSURE, VisualPacketAdmission.STARTING -> {
+                        queue.addFirst(id)
+                        break
+                    }
+                    VisualPacketAdmission.CLOSED -> { terminate(); return }
+                }
+            } catch (failure: Exception) {
+                // A failed write may have reached the client; destroy before replaying this ID.
+                uncertain += id
+                work.staleIds = listOf(id)
+                work.spawns.addLast(id)
+                logFailure(failure)
+                if (!isOpen(channel)) { terminate(); return }
+                break
             }
-        } else if (cleanupStillPending) {
-            shouldRetry = true
         }
 
-        finishDrain(desired, revision, shouldRetry, terminalAdmission)
+        val shouldRetry = work.updates.isNotEmpty() || work.spawns.isNotEmpty()
+        if (!shouldRetry) progressiveWork = null
+        finishDrain(work.revision, shouldRetry)
     }
 
     private fun drainCompact(channel: Any, desired: Map<Int, BuilderPacketDisplay>, revision: Long) {
@@ -465,7 +500,6 @@ internal class BuilderPacketAttachment(
         val resets = forcedResetIds.toMutableSet()
         resets += uncertain
         var shouldRetry = recovering && desired.isNotEmpty()
-        var terminalAdmission = false
         if (admitted != target || resets.isNotEmpty() ||
             (!recovering && target.isNotEmpty() && frameReceipt?.revision != revision)) {
             try {
@@ -482,7 +516,7 @@ internal class BuilderPacketAttachment(
                             }
                         }
                     }
-                    VisualPacketAdmission.CLOSED -> terminalAdmission = true
+                    VisualPacketAdmission.CLOSED -> { terminate(); return }
                     else -> shouldRetry = true
                 }
             } catch (failure: Exception) {
@@ -494,19 +528,17 @@ internal class BuilderPacketAttachment(
                 shouldRetry = true
             }
         } else forcedResetIds.clear()
-        finishDrain(desired, revision, shouldRetry, terminalAdmission)
+        retained = (admitted.keys + uncertain + forcedResetIds + desired.keys).toSet().size
+        finishDrain(revision, shouldRetry)
     }
 
-    private fun finishDrain(desired: Map<Int, BuilderPacketDisplay>, revision: Long,
-        shouldRetry: Boolean, terminalAdmission: Boolean) {
-        if (terminalAdmission) { terminate(); return }
-        retained = (admitted.keys + uncertain + forcedResetIds + desired.keys).toSet().size
+    private fun finishDrain(revision: Long, shouldRetry: Boolean) {
         var complete = false
         val action = synchronized(lock) {
             when {
                 terminated -> QueueAction.STOP
+                shouldRetry -> QueueAction.LATER
                 desiredRevision != revision -> QueueAction.NOW
-                shouldRetry && !terminalAdmission -> QueueAction.LATER
                 else -> {
                     scheduled = false
                     complete = closed && admitted.isEmpty() && uncertain.isEmpty() && forcedResetIds.isEmpty()
