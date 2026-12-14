@@ -54,9 +54,9 @@ internal class BuilderSelectionController(
     }
 
     fun selection(playerId: UUID, viewerWorldId: UUID): BuilderSelection? {
-        val points = points(playerId, viewerWorldId)
-        val first = points.first ?: return null
-        val second = points.second ?: return null
+        val draft = drafts[playerId] ?: return null
+        val first = draft.first?.takeIf { it.worldId == viewerWorldId } ?: return null
+        val second = draft.second?.takeIf { it.worldId == viewerWorldId } ?: return null
         return BuilderSelection(first, second)
     }
 

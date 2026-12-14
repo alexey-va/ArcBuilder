@@ -192,6 +192,10 @@ class BuilderBookPreviewPresentationMockBukkitTest : FunSpec({
                 val packet = BuilderPlaqueDisplays()
                 val tasks = QueuedBuilderPlanningTasks()
                 previewPresentation(plugin, config, host, packet.owner, planningTasks = tasks, worldControlsEnabled = true).use { presentation ->
+                    presentation.tick()
+                    verify(exactly = 0) { server.onlinePlayers }
+                    presentation.worldFrame(player) shouldBe null
+                    verify(exactly = 0) { player.openInventory }
                     presentation.open(site)
                     val offered = checkNotNull(presentation.worldFrame(player))
                     offered.layout.buttons.size shouldBe 11

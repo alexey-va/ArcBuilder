@@ -223,7 +223,7 @@ internal class BuilderBookPreviewPresentation(
         if (plaqueFollowPlayer) panels.values.toList().forEach { scene ->
             runCatching { movePlaque(scene) }.onFailure { removePanel(scene.site.player.uniqueId) }
         }
-        if (worldControlsEnabled) worldPanels.tick()
+        if (worldControlsEnabled) worldPanels.tick(active = placementSites.isNotEmpty())
         guidanceSuppression.sync(placementSites.keys)
     }
 
@@ -234,10 +234,10 @@ internal class BuilderBookPreviewPresentation(
 
     internal fun worldFrame(player: Player): ActionPanelFrame<BuilderBookWorldContext, BuilderBookWorldAction>? {
         if (closed || !worldControlsEnabled || !player.isOnline || player.isDead) return null
-        val inventory = player.openInventory.type
-        if (inventory != InventoryType.CRAFTING && inventory != InventoryType.CREATIVE) return null
         val id = player.uniqueId
         val site = placementSites[id] ?: return null
+        val inventory = player.openInventory.type
+        if (inventory != InventoryType.CRAFTING && inventory != InventoryType.CREATIVE) return null
         if (site.player.uniqueId != id || site.world.uid != player.world.uid) return null
         val view = site.view ?: return null
         val origin = site.adjustedCenter.let { BuilderBlockPos(site.world.uid, it.blockX, it.blockY, it.blockZ) }

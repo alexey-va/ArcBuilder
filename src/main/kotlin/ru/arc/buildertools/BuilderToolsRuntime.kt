@@ -1029,7 +1029,7 @@ internal class BuilderToolsRuntime(
                 sendMessage = sendPlayerMessage,
             )
             checkNotNull(taskScope.runTimer(1L, 1L) {
-                selectionActionPanel?.tick()
+                selectionActionPanel?.tick(active = selections.pendingCount > 0)
                 bookPreviewPresentation.tick()
                 pastePreview.tick()
                 tickSelectionTargets()
@@ -3533,6 +3533,8 @@ internal class BuilderToolsRuntime(
         discardPendingPlan(player.uniqueId)
         selections.clear(player.uniqueId)
         selectionActionPanel?.clear(player.uniqueId)
+        panelPlanSummaries.remove(player.uniqueId)
+        selectionUndoAvailable.remove(player.uniqueId)
         crownSelectionDialog?.close(player.uniqueId)
         materialPicker?.close(player.uniqueId)
         materialScans.remove(player.uniqueId)
@@ -4536,6 +4538,7 @@ internal class BuilderToolsRuntime(
     }
 
     private fun isSelector(item: ItemStack): Boolean {
+        if (item.type.isAir) return false
         if (item.itemMeta?.persistentDataContainer?.has(wandKey, PersistentDataType.BYTE) == true) return true
         if (item.type != Material.ECHO_SHARD) return false
         return plainDisplayName(item) == "Инструмент демонтажа"

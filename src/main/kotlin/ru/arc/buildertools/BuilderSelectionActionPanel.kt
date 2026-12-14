@@ -1,7 +1,6 @@
 package ru.arc.buildertools
 
 import net.kyori.adventure.text.Component
-import org.bukkit.Bukkit
 import org.bukkit.entity.Player
 import org.bukkit.plugin.Plugin
 import ru.arc.paper.actionpanel.ActionPanelAction
@@ -99,9 +98,9 @@ internal class BuilderSelectionActionPanel(
     private val panels = PaperActionPanels(plugin, displays, this)
     private val guidanceSuppression = BuilderGuidanceSuppression(plugin, "selection-panel")
 
-    fun tick() {
-        panels.tick()
-        guidanceSuppression.sync(Bukkit.getOnlinePlayers().map { it.uniqueId }.filter(panels::contains))
+    fun tick(active: Boolean = true) {
+        panels.tick(active)
+        guidanceSuppression.sync(panels.activeViewerIds())
     }
 
     fun clear(playerId: UUID) {

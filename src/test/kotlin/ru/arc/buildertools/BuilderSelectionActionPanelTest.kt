@@ -42,6 +42,21 @@ class BuilderSelectionActionPanelTest : StringSpec({
     beforeTest { BuilderLocalePolicy.configure("ru", false) }
     afterSpec { BuilderLocalePolicy.configure("ru", false) }
 
+    "last draft clears the panel without scanning and the next draft can reopen it" {
+        MockBukkitTestRuntime.open().use { PanelHarness().use { h ->
+            h.panel.tick(active = false)
+            h.viewCalls shouldBe 0
+            h.panel.tick(active = true)
+            h.glow shouldBe listOf(true)
+            val calls = h.viewCalls
+            repeat(2) { h.panel.tick(active = false) }
+            h.viewCalls shouldBe calls
+            h.glow shouldBe listOf(true, false)
+            h.panel.tick(active = true)
+            h.glow shouldBe listOf(true, false, true)
+        } }
+    }
+
     "selection panel motion transition trace" {
         val trace = mutableListOf<Map<String, Any?>>()
         val navigation = listOf(BuilderPanelAction.PREVIOUS_PAGE, BuilderPanelAction.NEXT_PAGE)
@@ -353,6 +368,7 @@ private class PanelHarness(
     var headPitch = 0f
     var eyeHeight = 1.62
     var current: BuilderPanelView?
+    var viewCalls = 0
     val panel: BuilderSelectionActionPanel
 
     init {
@@ -403,7 +419,7 @@ private class PanelHarness(
             }
         }
         current = BuilderPanelView("selection", selection(worldId, 0, 5), Component.text("selection"), emptyList())
-        panel = BuilderSelectionActionPanel(plugin, settings, messages, { current }, { _, action -> actions += action },
+        panel = BuilderSelectionActionPanel(plugin, settings, messages, { viewCalls++; current }, { _, action -> actions += action },
             displays, { id, suppressed -> check(id == playerId); glow += suppressed })
     }
 

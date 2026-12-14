@@ -20,10 +20,10 @@ internal class BuilderGuidanceSuppression(
     private var closed = false
 
     fun sync(activeViewers: Collection<UUID>) {
-        if (closed) return
+        if (closed || (viewers.isEmpty() && activeViewers.isEmpty())) return
         val next = activeViewers.toSet()
         runCatching {
-            val current = lookup()
+            val current = if (next.isEmpty()) null else lookup()
             if (provider !== current) {
                 viewers.forEach { provider?.setSuppressed(plugin, it, surfaceKey, false) }
                 provider = current
