@@ -25,6 +25,7 @@ internal class BuilderConstructionResources(
     private val blockProvider: (World, Int, Int, Int) -> Block = World::getBlockAt,
 ) {
     private val containerScans = mutableMapOf<UUID, ContainerScan>()
+    private val boundsByProject = mutableMapOf<UUID, ProjectBounds>()
 
     init {
         require(containerRadius in 1..16) { "Builder construction container radius is invalid" }
@@ -115,6 +116,14 @@ internal class BuilderConstructionResources(
 
     fun forget(projectId: UUID) {
         containerScans.remove(projectId)
+        boundsByProject.remove(projectId)
+    }
+
+    private fun boundsOf(project: BuilderConstructionProjectRecord): ProjectBounds {
+        // Progress records share immutable steps. Never reuse geometry from a replacement source.
+        val cached = boundsByProject[project.projectId]
+        if (cached?.steps === project.steps) return cached
+        return ProjectBounds.from(project.steps).also { boundsByProject[project.projectId] = it }
     }
 
     private fun planExchange(
@@ -275,7 +284,7 @@ internal class BuilderConstructionResources(
     }
 
     private fun isNearProject(player: Player, project: BuilderConstructionProjectRecord): Boolean {
-        val bounds = ProjectBounds.from(project)
+        val bounds = boundsOf(project)
         if (player.world.uid != bounds.worldId) return false
         val location = player.location
         val dx = distanceToRange(location.x, bounds.minX.toDouble(), bounds.maxX + 1.0)
@@ -288,13 +297,14 @@ internal class BuilderConstructionResources(
         playerId: UUID,
         project: BuilderConstructionProjectRecord,
     ): List<ResourceInventory> {
-        val bounds = ProjectBounds.from(project)
+        val bounds = boundsOf(project)
         val world = worldProvider(bounds.worldId) ?: return emptyList()
         val scanBounds = ScanBounds.from(bounds, world, containerRadius)
         val scan = containerScans.getOrPut(project.projectId) { ContainerScan(scanBounds) }
         require(scan.bounds == scanBounds) { "Builder construction project bounds changed during a container scan" }
         scanContainers(playerId, world, bounds, scan)
         val candidates = scan.nextCandidates(maxResolvedContainersPerCall)
+        if (candidates.isEmpty()) return emptyList()
         val sources = candidates.mapNotNull { (key, positions) ->
             resolveContainerSource(playerId, world, positions)?.also { source ->
                 source.key = key
@@ -314,11 +324,29 @@ internal class BuilderConstructionResources(
         scan: ContainerScan,
     ) {
         var newCandidates = 0
+        val bounds = scan.bounds
+        // Only coalesce consecutive misses in this synchronous turn. Any live block lookup
+        // may run callbacks, so the next probe must consult the world again.
+        var unloadedX = Int.MIN_VALUE
+        var unloadedZ = Int.MIN_VALUE
         repeat(maxContainerProbesPerCall) {
-            val (x, y, z) = scan.bounds.position(scan.cursor)
-            scan.cursor = (scan.cursor + 1L) % scan.bounds.volume
+            val index = scan.cursor
+            require(index in 0 until bounds.volume) { "Builder construction scan cursor is invalid" }
+            val remainder = index % bounds.yz
+            val x = Math.addExact(bounds.minX, (index / bounds.yz).toInt())
+            val y = Math.addExact(bounds.minY, (remainder / bounds.sizeZ).toInt())
+            val z = Math.addExact(bounds.minZ, (remainder % bounds.sizeZ).toInt())
+            scan.cursor = (index + 1L) % bounds.volume
             if (projectBounds.contains(x, y, z)) return@repeat
-            if (!world.isChunkLoaded(x shr 4, z shr 4)) return@repeat
+            val chunkX = x shr 4
+            val chunkZ = z shr 4
+            if (chunkX == unloadedX && chunkZ == unloadedZ) return@repeat
+            if (!world.isChunkLoaded(chunkX, chunkZ)) {
+                unloadedX = chunkX
+                unloadedZ = chunkZ
+                return@repeat
+            }
+            unloadedX = Int.MIN_VALUE
             val block = blockProvider(world, x, y, z)
             if (block.type !in SUPPORTED_CONTAINERS) return@repeat
             val state = block.state as? Container ?: return@repeat
@@ -452,21 +480,8 @@ internal class BuilderConstructionResources(
         val sizeY: Int,
         val sizeZ: Int,
     ) {
-        val volume: Long = Math.multiplyExact(Math.multiplyExact(sizeX.toLong(), sizeY.toLong()), sizeZ.toLong())
-
-        fun position(index: Long): Triple<Int, Int, Int> {
-            require(index in 0 until volume) { "Builder construction scan cursor is invalid" }
-            val yz = Math.multiplyExact(sizeY.toLong(), sizeZ.toLong())
-            val dx = index / yz
-            val remainder = index % yz
-            val dy = remainder / sizeZ
-            val dz = remainder % sizeZ
-            return Triple(
-                Math.addExact(minX, dx.toInt()),
-                Math.addExact(minY, dy.toInt()),
-                Math.addExact(minZ, dz.toInt()),
-            )
-        }
+        val yz: Long = Math.multiplyExact(sizeY.toLong(), sizeZ.toLong())
+        val volume: Long = Math.multiplyExact(sizeX.toLong(), yz)
 
         companion object {
             fun from(bounds: ProjectBounds, world: World, radius: Int): ScanBounds {
@@ -488,7 +503,8 @@ internal class BuilderConstructionResources(
         }
     }
 
-    private data class ProjectBounds(
+    private class ProjectBounds(
+        val steps: List<BuilderConstructionStep>,
         val worldId: UUID,
         val minX: Int,
         val maxX: Int,
@@ -501,19 +517,27 @@ internal class BuilderConstructionResources(
             x in minX..maxX && y in minY..maxY && z in minZ..maxZ
 
         companion object {
-            fun from(project: BuilderConstructionProjectRecord): ProjectBounds {
-                val positions = project.steps.map { it.change.position }
-                val worldIds = positions.map(BuilderBlockPos::worldId).toSet()
-                require(worldIds.size == 1) { "Builder construction project cannot cross worlds" }
-                return ProjectBounds(
-                    worldId = worldIds.single(),
-                    minX = positions.minOf(BuilderBlockPos::x),
-                    maxX = positions.maxOf(BuilderBlockPos::x),
-                    minY = positions.minOf(BuilderBlockPos::y),
-                    maxY = positions.maxOf(BuilderBlockPos::y),
-                    minZ = positions.minOf(BuilderBlockPos::z),
-                    maxZ = positions.maxOf(BuilderBlockPos::z),
-                )
+            fun from(steps: List<BuilderConstructionStep>): ProjectBounds {
+                val iterator = steps.iterator()
+                require(iterator.hasNext()) { "Builder construction project must have steps" }
+                val first = iterator.next().change.position
+                var minX = first.x
+                var maxX = first.x
+                var minY = first.y
+                var maxY = first.y
+                var minZ = first.z
+                var maxZ = first.z
+                while (iterator.hasNext()) {
+                    val position = iterator.next().change.position
+                    require(position.worldId == first.worldId) { "Builder construction project cannot cross worlds" }
+                    minX = minOf(minX, position.x)
+                    maxX = maxOf(maxX, position.x)
+                    minY = minOf(minY, position.y)
+                    maxY = maxOf(maxY, position.y)
+                    minZ = minOf(minZ, position.z)
+                    maxZ = maxOf(maxZ, position.z)
+                }
+                return ProjectBounds(steps, first.worldId, minX, maxX, minY, maxY, minZ, maxZ)
             }
         }
     }

@@ -103,6 +103,8 @@ internal class BuilderToolsRuntimeActivationException(
 ) : RuntimeException(cause)
 
 private const val CONSTRUCTION_WORLD_READ_PHASE = "construction_world_read"
+private const val BLOCK_DATA_PHASE = "$CONSTRUCTION_WORLD_READ_PHASE.block_data"
+private const val STEP_APPLIED_PHASE = "$CONSTRUCTION_WORLD_READ_PHASE.step_applied"
 
 /** Keeps the original port behavior while adding the project identity missing from world reads. */
 internal fun builderConstructionWorldReadPort(
@@ -111,17 +113,22 @@ internal fun builderConstructionWorldReadPort(
     diagnostics: BuilderActionDiagnostics,
     context: (BuilderBlockPos) -> BuilderActionContext,
 ): BuilderConstructionProjectPort = object : BuilderConstructionProjectPort by delegate {
-    override fun currentBlockData(position: BuilderBlockPos): String = read(position, "block_data") {
+    override fun currentBlockData(position: BuilderBlockPos): String = read(position, BLOCK_DATA_PHASE) {
         delegate.currentBlockData(position)
     }
 
-    override fun isStepApplied(step: BuilderConstructionStep): Boolean = read(step.change.position, "step_applied") {
+    override fun isStepApplied(step: BuilderConstructionStep): Boolean = read(step.change.position, STEP_APPLIED_PHASE) {
         delegate.isStepApplied(step)
     }
 
-    private fun <T> read(position: BuilderBlockPos, check: String, action: () -> T): T = try {
+    override fun isStepAppliedIfLoaded(step: BuilderConstructionStep): Boolean? = read(step.change.position, STEP_APPLIED_PHASE) {
+        delegate.isStepAppliedIfLoaded(step)
+    }
+
+    private inline fun <T> read(position: BuilderBlockPos, phase: String, action: () -> T): T = try {
         action().also {
-            diagnostics.constructionAllowed(projectId, "$CONSTRUCTION_WORLD_READ_PHASE.$check", position)
+            if (it == null) diagnostics.constructionBlocked(context(position), "chunk_unloaded", phase = phase)
+            else diagnostics.constructionAllowed(projectId, phase, position)
         }
     } catch (failure: Throwable) {
         val expected = failure is BuilderConstructionTemporarilyUnavailableException
@@ -129,7 +136,7 @@ internal fun builderConstructionWorldReadPort(
             context(position),
             if (expected) failure.diagnosticReason ?: "block_temporarily_unavailable" else "unexpected_${BuilderToolsFailureType.of(failure)}",
             failure.takeUnless { expected },
-            phase = "$CONSTRUCTION_WORLD_READ_PHASE.$check",
+            phase = phase,
         )
         throw failure
     }
@@ -398,7 +405,8 @@ internal class BuilderToolsRuntime(
     private val plannedConstructionProjects = mutableMapOf<UUID, BuilderConstructionProjectRecord>()
     private data class WorldBookCooldown(val planId: UUID, val projectCount: Int, val bypass: Boolean, val untilMillis: Long)
     private val worldBookCooldowns = mutableMapOf<UUID, WorldBookCooldown>()
-    private val constructionProjects = mutableMapOf<UUID, BuilderConstructionProjectRecord>()
+    private val constructionIndex = BuilderConstructionProjectIndex()
+    private val constructionProjects = constructionIndex.history
     private val constructionPauseRequests = BuilderConstructionPauseRequests()
     private val constructionInstantRequests = mutableMapOf<UUID, UUID>()
     private val constructionMenus: BuilderConstructionMenuManager
@@ -413,6 +421,8 @@ internal class BuilderToolsRuntime(
     private val constructionCompletions = mutableSetOf<UUID>()
     private val constructionLocks = mutableMapOf<UUID, BuilderBlockLockLease>()
     private val startupRecoveryLocks = mutableMapOf<UUID, BuilderBlockLockLease>()
+    private val constructionTickPeriod = config.constructionTickPeriod
+    private val constructionBlocksPerCycle = config.constructionBlocksPerCycle
     private val constructionResources = BuilderConstructionResources(
         containerRadius = config.constructionContainerRadius,
         onlineRange = config.constructionOnlineInventoryRange,
@@ -436,20 +446,25 @@ internal class BuilderToolsRuntime(
         particleSpread = config.constructionParticleSpread,
     )
     private val constructionPort = object : BuilderConstructionProjectPort {
-        override fun currentBlockData(position: BuilderBlockPos): String {
+        override fun currentBlockData(position: BuilderBlockPos): String =
+            blockDataIfLoaded(position) ?: throw BuilderConstructionTemporarilyUnavailableException("chunk_unloaded")
+
+        private fun blockDataIfLoaded(position: BuilderBlockPos): String? {
             val world = Bukkit.getWorld(position.worldId)
                 ?: throw IllegalStateException("Builder construction world is unavailable")
-            if (!world.isChunkLoaded(position.x shr 4, position.z shr 4)) {
-                throw BuilderConstructionTemporarilyUnavailableException("chunk_unloaded")
-            }
+            if (!world.isChunkLoaded(position.x shr 4, position.z shr 4)) return null
             if (PaperBlockProtection.isProtected(position.worldId, position.x, position.y, position.z)) {
                 throw BuilderConstructionTemporarilyUnavailableException("block_protection")
             }
             return block(world, position).blockData.asString
         }
 
-        override fun isStepApplied(step: BuilderConstructionStep): Boolean {
-            if (currentBlockData(step.change.position) != step.change.afterBlockData) return false
+        override fun isStepApplied(step: BuilderConstructionStep): Boolean =
+            isStepAppliedIfLoaded(step) ?: throw BuilderConstructionTemporarilyUnavailableException("chunk_unloaded")
+
+        override fun isStepAppliedIfLoaded(step: BuilderConstructionStep): Boolean? {
+            val current = blockDataIfLoaded(step.change.position) ?: return null
+            if (current != step.change.afterBlockData) return false
             val rawKey = step.lootTableKey ?: return true
             val world = Bukkit.getWorld(step.change.position.worldId) ?: return false
             return lootTableAccess.matches(block(world, step.change.position), requiredLootTable(rawKey))
@@ -2755,7 +2770,7 @@ internal class BuilderToolsRuntime(
                 }
                 // The ordinary construction cycle owns receipt reconciliation and the
                 // asynchronous PREPARED -> ACTIVE commit, including disconnect recovery.
-                constructionProjects[durable.projectId] = durable
+                constructionIndex.install(durable)
                 constructionSiteDisplays.upsert(durable)
                 diagnostic.outcome("durable_prepared", "initial_commit_confirmed", "state" to durable.state)
             },
@@ -2834,7 +2849,7 @@ internal class BuilderToolsRuntime(
                 ),
             ) { "Builder construction receipt source overlaps another active flow: ${record.projectId}" }
         }
-        constructionProjects[record.projectId] = record
+        constructionIndex.install(record)
         constructionSiteDisplays.upsert(record)
         when (record.state) {
             BuilderConstructionProjectState.COMPLETED -> if (record.completionFinalizedAtMillis == null) {
@@ -2854,7 +2869,7 @@ internal class BuilderToolsRuntime(
         val schedulerTick = constructionSchedulerTick++
         val now = System.currentTimeMillis()
         plannedConstructionProjects.entries.removeIf { (_, project) -> project.plan.expiresAtMillis <= now }
-        val candidates = constructionProjects.values.filter { record ->
+        val candidates = constructionIndex.candidates { record ->
             (
                 (record.state == BuilderConstructionProjectState.PAUSED && constructionPauseRequests.cancellationPending(record.projectId)) ||
                     record.state == BuilderConstructionProjectState.PREPARED ||
@@ -2871,13 +2886,12 @@ internal class BuilderToolsRuntime(
                     BuilderConstructionCadencePolicy.shouldRun(
                         record,
                         schedulerTick,
-                        config.constructionTickPeriod,
+                        constructionTickPeriod,
                     )
             )
         }
         candidates.forEach { expected ->
             if (!constructionWrites.add(expected.projectId)) return@forEach
-            val maximumBlocks = config.constructionBlocksPerCycle
             var target: BuilderConstructionProjectRecord? = null
             var ordinary = false
             var leased = false
@@ -2896,7 +2910,7 @@ internal class BuilderToolsRuntime(
                 }
                 true
             }.thenCompose {
-                if (leased && ordinary) BuilderConstructionProjectController.tickAsync(expected, now, observedPort, maximumBlocks, planningTasks, ::current)
+                if (leased && ordinary) BuilderConstructionProjectController.tickAsync(expected, now, observedPort, constructionBlocksPerCycle, planningTasks, ::current)
                 else CompletableFuture.completedFuture(target)
             }.whenCompleteSync(taskScope) { next, failure ->
                 if (failure != null || next == null) {
@@ -2934,7 +2948,7 @@ internal class BuilderToolsRuntime(
                     error("Builder construction transition failed for ${expected.projectId}", failure)
                     return@writeAsync
                 }
-                constructionProjects[durable.projectId] = durable
+                constructionIndex.install(durable)
                 if (expected.instantBuildRequestedBy == null && durable.instantBuildRequestedBy != null) {
                     info(debugLine.line("event" to "construction_instant_prepared", "operation" to durable.projectId,
                         "admin" to durable.instantBuildRequestedBy, "remaining" to durable.steps.size - durable.cursor))
@@ -3002,7 +3016,7 @@ internal class BuilderToolsRuntime(
                     )
                     return@writeAsync
                 }
-                constructionProjects[durable.projectId] = durable
+                constructionIndex.install(durable)
                 constructionSiteDisplays.upsert(durable)
                 constructionMenus.refreshProject(durable.projectId)
                 notifyConstructionTransition(expected, durable)
@@ -3087,7 +3101,7 @@ internal class BuilderToolsRuntime(
                         }
                         return@writeAsync
                     }
-                    constructionProjects[durable.projectId] = durable
+                    constructionIndex.install(durable)
                     constructionResources.forget(durable.projectId)
                     unlockConstruction(durable)
                     repairCompletedConstructionConnections(durable)
@@ -3661,7 +3675,7 @@ internal class BuilderToolsRuntime(
                     constructionMenus.refreshProject(projectId)
                     return@writeAsync
                 }
-                constructionProjects[projectId] = durable
+                constructionIndex.install(durable)
                 constructionSiteDisplays.upsert(durable)
                 constructionMenus.refreshProject(projectId)
                 diagnostic.outcome("durable", "resume_transition_committed", "cursor" to durable.cursor)

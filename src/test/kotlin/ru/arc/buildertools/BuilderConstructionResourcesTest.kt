@@ -1,6 +1,7 @@
 package ru.arc.buildertools
 
 import com.google.gson.GsonBuilder
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import org.bukkit.Location
@@ -117,6 +118,72 @@ class BuilderConstructionResourcesTest : FunSpec({
             resources.removeInput(ownerId, project, stone) shouldBe false
             container.amount(Material.STONE) shouldBe 1
             accessChecks shouldBe 2
+        }
+    }
+
+    test("bounds follow the exact step list and are released with the project") {
+        withResourcePaper { paper ->
+            val world = paper.addSimpleWorld("construction-bounds")
+            val owner = paper.server.addPlayer()
+            val stone = BuilderItemCodec.aggregate(listOf(ItemStack(Material.STONE))).single()
+            val original = project(owner.uniqueId, world.uid, stone)
+            var reads = 0
+            fun counted(step: BuilderConstructionStep) = object : AbstractList<BuilderConstructionStep>() {
+                override val size = 1
+                override fun get(index: Int): BuilderConstructionStep {
+                    check(index == 0)
+                    reads++
+                    return step
+                }
+            }
+            val step = original.steps.single()
+            val source = original.copy(steps = counted(step))
+            val resources = BuilderConstructionResources(4, 48.0, { world }, { owner }, { _, _ -> true },
+                maxContainerProbesPerCall = 1)
+            owner.teleport(Location(world, 49.0, 64.0, 0.0))
+            repeat(3) { index ->
+                val next = source.copy(updatedAtMillis = source.updatedAtMillis + index)
+                checkNotNull(resources.prepareOutput(owner.uniqueId, next, stone))
+            }
+            reads shouldBe 1
+            owner.teleport(Location(world, 49.01, 64.0, 0.0))
+            resources.prepareOutput(owner.uniqueId, source, stone) shouldBe null
+            reads shouldBe 1
+
+            val replacement = source.copy(steps = counted(step))
+            resources.prepareInput(owner.uniqueId, replacement, stone) shouldBe null
+            reads shouldBe 2
+            resources.forget(source.projectId)
+            resources.prepareOutput(owner.uniqueId, replacement, stone) shouldBe null
+            reads shouldBe 3
+
+            val other = step.copy(change = step.change.copy(position = step.change.position.copy(worldId = UUID.randomUUID())))
+            shouldThrow<IllegalArgumentException> {
+                resources.prepareOutput(owner.uniqueId, source.copy(steps = listOf(step, other)), stone)
+            }
+        }
+    }
+
+    test("an unloaded container chunk is retried at the very next scan coordinate") {
+        withResourcePaper { paper ->
+            val world = paper.addSimpleWorld("construction-chunk-retry")
+            val ownerId = UUID.randomUUID()
+            val stone = BuilderItemCodec.aggregate(listOf(ItemStack(Material.STONE))).single()
+            val project = project(ownerId, world.uid, stone)
+            val visited = mutableListOf<Triple<Int, Int, Int>>()
+            val resources = BuilderConstructionResources(4, 48.0, { world }, { null }, { _, _ -> true },
+                maxContainerProbesPerCall = 2,
+                blockProvider = { source, x, y, z ->
+                    visited += Triple(x, y, z)
+                    source.getBlockAt(x, y, z)
+                })
+            world.isChunkLoaded(-1, -1) shouldBe false
+            resources.prepareOutput(ownerId, project, stone) shouldBe null
+            visited.size shouldBe 0
+            world.isChunkLoaded(-1, -1) shouldBe false
+            world.getChunkAt(-1, -1).load()
+            resources.prepareOutput(ownerId, project, stone) shouldBe null
+            visited shouldBe listOf(Triple(-4, 60, -2), Triple(-4, 60, -1))
         }
     }
 

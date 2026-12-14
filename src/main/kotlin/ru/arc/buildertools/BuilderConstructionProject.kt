@@ -644,6 +644,9 @@ internal interface BuilderConstructionProjectPort {
     fun isStepApplied(step: BuilderConstructionStep): Boolean =
         currentBlockData(step.change.position) == step.change.afterBlockData
 
+    /** Ordinary retries may observe an unloaded chunk without treating it as a mismatched block. */
+    fun isStepAppliedIfLoaded(step: BuilderConstructionStep): Boolean? = isStepApplied(step)
+
     fun canModify(project: BuilderConstructionProjectRecord, step: BuilderConstructionStep): Boolean
 
     fun prepareInput(
@@ -1159,7 +1162,7 @@ internal object BuilderConstructionProjectController {
         step: BuilderConstructionStep,
         port: BuilderConstructionProjectPort,
     ): Boolean? = try {
-        port.isStepApplied(step)
+        port.isStepAppliedIfLoaded(step)
     } catch (_: BuilderConstructionTemporarilyUnavailableException) {
         null
     } catch (_: Throwable) {

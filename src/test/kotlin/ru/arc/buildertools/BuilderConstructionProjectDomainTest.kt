@@ -73,6 +73,35 @@ class BuilderConstructionProjectDomainTest : FunSpec({
         ),
     ).validated(playerId)
 
+    test("restored and newly committed projects keep history and unfinished tick order through terminal transitions") {
+        fun active(id: UUID): BuilderConstructionProjectRecord = prepared()
+            .copy(projectId = id, plan = plan.copy(id = id)).validated().activated(createdAt + 1)
+        val first = active(projectId)
+        val finished = active(UUID.randomUUID()).advanced(createdAt + 2).advanced(createdAt + 3)
+        val second = active(UUID.randomUUID()).paused(createdAt + 2)
+        val held = active(UUID.randomUUID()).recoveryRequired(createdAt + 2)
+        val index = BuilderConstructionProjectIndex()
+        listOf(first, finished, second, held).forEach(index::install)
+        val original = index.candidates { true }
+        val next = first.advanced(createdAt + 2)
+        index.install(next)
+        val resumed = second.resumed(createdAt + 3)
+        index.install(resumed)
+        val latest = active(UUID.randomUUID())
+        index.install(latest)
+        original shouldBe listOf(first, second, held)
+        index.candidates { true } shouldBe listOf(next, resumed, held, latest)
+        index.candidates { it.state == BuilderConstructionProjectState.ACTIVE } shouldBe listOf(next, resumed, latest)
+
+        val completed = next.advanced(createdAt + 3)
+        val cancelled = resumed.paused(createdAt + 4).cancelled(createdAt + 5)
+        index.install(completed)
+        index.install(cancelled)
+        index.install(completed.completionFinalized(createdAt + 4))
+        index.candidates { true } shouldBe listOf(held, latest)
+        index.history.values.toList() shouldBe listOf(completed.completionFinalized(createdAt + 4), finished, cancelled, held, latest)
+    }
+
     test("project advances one durable step at a time and completes on the final step") {
         val active = prepared().activated(createdAt + 1)
         val afterFirst = active.advanced(createdAt + 2)

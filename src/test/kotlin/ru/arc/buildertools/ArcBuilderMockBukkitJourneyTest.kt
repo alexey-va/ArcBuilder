@@ -311,6 +311,56 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
         }
     }
 
+    test("construction keeps its output receipt while unloaded and delivers once on the first loaded tick") {
+        strictMockBukkit(open = { ArcBuilderJourney.open() }) { journey ->
+            val world = journey.world
+            val player = journey.builder("OutputRetry", GameMode.SURVIVAL)
+            player.teleport(Location(world, 0.5, 80.0, 0.5))
+            val position = BuilderBlockPos(world.uid, 32000, 80, 32000)
+            val output = BuilderItemCodec.aggregate(listOf(ItemStack(Material.DIRT))).single()
+            val change = BuilderBlockChange(position, "minecraft:dirt", Material.AIR.createBlockData().asString)
+            val step = BuilderConstructionStep(change, null, output)
+            val active = protectionProject(player.uniqueId, listOf(step))
+            val now = active.updatedAtMillis
+            val pending = active.outputPending(output, now + 1)
+            val raw = journey.constructionPort()
+            val lines = mutableListOf<String>()
+            val diagnostics = BuilderActionDiagnostics(lines::add) { _, error -> throw error }
+            val port = builderConstructionWorldReadPort(active.projectId, raw, diagnostics) {
+                BuilderActionContext(player.uniqueId, player.name, "construction_world_read",
+                    BuilderActionTarget(world.uid, world.name, it.x, it.y, it.z), operationId = active.projectId)
+            }
+            fun tick(record: BuilderConstructionProjectRecord, time: Long) =
+                BuilderConstructionProjectController.tickValidated(record, now + time, port)
+
+            val waiting = checkNotNull(tick(pending, 2))
+            waiting.state shouldBe BuilderConstructionProjectState.WAITING_OUTPUT_SPACE
+            tick(waiting, 3) shouldBe null
+            player.teleport(Location(world, 31970.5, 80.0, 32000.5))
+            val delivering = checkNotNull(tick(waiting, 4))
+            delivering.state shouldBe BuilderConstructionProjectState.DELIVERING_OUTPUT
+            checkNotNull(delivering.pendingResourceMutation)
+            lines.size shouldBe 0
+            world.isChunkLoaded(2000, 2000) shouldBe false
+            raw.isStepAppliedIfLoaded(step) shouldBe null
+            shouldThrow<BuilderConstructionTemporarilyUnavailableException> { raw.isStepApplied(step) }
+                .diagnosticReason shouldBe "chunk_unloaded"
+            repeat(3) { tick(delivering, 5L + it) shouldBe null }
+            lines.single() shouldContain "reason=chunk_unloaded"
+            world.isChunkLoaded(2000, 2000) shouldBe false
+            journey.amount(player, Material.DIRT) shouldBe 0
+
+            world.loadChunk(2000, 2000)
+            world.getBlockAt(position.x, position.y, position.z).type = Material.AIR
+            checkNotNull(tick(delivering, 8)).state shouldBe BuilderConstructionProjectState.COMPLETED
+            lines.size shouldBe 2
+            lines.last() shouldContain "outcome=recovered"
+            lines.last() shouldContain "suppressed=2"
+            checkNotNull(tick(delivering, 9)).state shouldBe BuilderConstructionProjectState.COMPLETED
+            journey.amount(player, Material.DIRT) shouldBe 1
+        }
+    }
+
     test("construction resource receipts cannot withdraw from a newly protected container") {
         strictMockBukkit(open = { ArcBuilderJourney.open() }) { journey ->
             val player = journey.builder("ProtectedResources", GameMode.SURVIVAL)

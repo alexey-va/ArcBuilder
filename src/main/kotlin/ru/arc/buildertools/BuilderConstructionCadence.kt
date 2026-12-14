@@ -1,5 +1,23 @@
 package ru.arc.buildertools
 
+import java.util.UUID
+
+/** Retain the full cooldown history, but walk only unfinished IDs on each heartbeat. */
+internal class BuilderConstructionProjectIndex {
+    private val records = linkedMapOf<UUID, BuilderConstructionProjectRecord>()
+    private val unfinished = linkedSetOf<UUID>()
+    val history: Map<UUID, BuilderConstructionProjectRecord> get() = records
+
+    fun install(record: BuilderConstructionProjectRecord) {
+        records[record.projectId] = record
+        if (record.terminal) unfinished.remove(record.projectId) else unfinished.add(record.projectId)
+    }
+
+    // Take the same ordered snapshot before callbacks can install further durable transitions.
+    fun candidates(eligible: (BuilderConstructionProjectRecord) -> Boolean): List<BuilderConstructionProjectRecord> =
+        if (unfinished.isEmpty()) emptyList() else unfinished.mapNotNull { records.getValue(it).takeIf(eligible) }
+}
+
 /**
  * Separates the scheduler heartbeat from the throughput policy for pure world
  * batches. Durable resource stages must stay eligible on every heartbeat.
