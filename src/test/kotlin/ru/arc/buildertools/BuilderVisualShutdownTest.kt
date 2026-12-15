@@ -7,6 +7,7 @@ import io.mockk.mockk
 import net.kyori.adventure.bossbar.BossBar
 import net.kyori.adventure.text.Component
 import org.bukkit.Bukkit
+import org.bukkit.World
 import org.bukkit.block.data.BlockData
 import org.bukkit.entity.Player
 import ru.arc.autobuild.ConstructionSite
@@ -24,7 +25,7 @@ class BuilderVisualShutdownTest : FunSpec({
             var packetCloses = 0
             val packets = object : BuilderPreviewPacketTransport {
                 override fun blockStateId(blockData: BlockData) = 1
-                override fun nextEntityId() = 1
+                override fun nextEntityId(world: World) = 1
                 override fun connection(player: Player): BuilderPreviewConnection? = null
                 override fun targetConnection(player: Player): BuilderPreviewConnection? = null
                 override fun closeAsync(): CompletableFuture<Void> { packetCloses++; return physicalPackets.copy() }
@@ -63,7 +64,7 @@ class BuilderVisualShutdownTest : FunSpec({
             val plugin = paper.createSimplePlugin("BuilderVisualFailure")
             val packets = object : BuilderPreviewPacketTransport {
                 override fun blockStateId(blockData: BlockData) = 1
-                override fun nextEntityId() = 1
+                override fun nextEntityId(world: World) = 1
                 override fun connection(player: Player): BuilderPreviewConnection? = null
                 override fun targetConnection(player: Player): BuilderPreviewConnection? = null
                 override fun closeAsync(): CompletableFuture<Void> =

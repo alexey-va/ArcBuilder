@@ -373,7 +373,7 @@ private fun withMovingPreview(previewLimit: Int = 32, test: (MovingPreviewFixtur
                         conversions += blockData
                         return 1
                     }
-                    override fun nextEntityId() = nextId++
+                    override fun nextEntityId(world: World) = nextId++
                     override fun connection(player: Player) = connection
                     override fun targetConnection(player: Player): BuilderPreviewConnection? = null
                 }

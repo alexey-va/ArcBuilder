@@ -9,7 +9,7 @@ internal interface BuilderPhysicsUpdater {
     fun update(block: Block, before: BlockData)
 }
 
-/** Paper 1.21.11 has no Bukkit API that notifies physics for an unchanged block state. */
+/** Bukkit has no API that notifies physics for an unchanged block state. */
 internal object PaperBuilderPhysicsUpdater : BuilderPhysicsUpdater {
     private val binding by lazy { Binding() }
 
@@ -24,7 +24,7 @@ internal object PaperBuilderPhysicsUpdater : BuilderPhysicsUpdater {
         private val position = Class.forName("net.minecraft.core.BlockPos")
         private val state = Class.forName("net.minecraft.world.level.block.state.BlockState")
         private val chunk = Class.forName("net.minecraft.world.level.chunk.LevelChunk")
-        private val getLevel = craftBlock.getMethod("getHandle")
+        private val getLevel = Class.forName("org.bukkit.craftbukkit.CraftWorld").getMethod("getHandle")
         private val getPosition = craftBlock.getMethod("getPosition")
         private val getState = craftData.getMethod("getState")
         private val getChunk = level.getMethod("getChunkAt", position)
@@ -34,7 +34,7 @@ internal object PaperBuilderPhysicsUpdater : BuilderPhysicsUpdater {
         )
 
         fun update(block: Block, before: BlockData) {
-            val world = getLevel.invoke(block)
+            val world = getLevel.invoke(block.world)
             val pos = getPosition.invoke(block)
             val current = getState.invoke(block.blockData)
             // UPDATE_NEIGHBORS only: the initial write already sent the client update.

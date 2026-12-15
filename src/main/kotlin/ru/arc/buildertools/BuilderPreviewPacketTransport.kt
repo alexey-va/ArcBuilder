@@ -14,12 +14,13 @@ import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEn
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityTeleport
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSpawnEntity
 import io.github.retrooper.packetevents.util.SpigotConversionUtil
-import org.bukkit.Bukkit
+import org.bukkit.World
 import org.bukkit.block.data.BlockData
 import org.bukkit.entity.Player
 import org.bukkit.plugin.Plugin
 import ru.arc.paper.api.VisualPacketAdmission
 import ru.arc.paper.packet.PaperVisualPackets
+import ru.arc.paper.packet.nextPacketEntityId
 import java.lang.ref.WeakReference
 import java.util.Optional
 import java.util.WeakHashMap
@@ -55,7 +56,7 @@ internal interface BuilderPreviewPacketTransport : AutoCloseable {
     fun blockStateId(blockData: BlockData): Int
 
     /** IDs are allocated by the caller on the Bukkit thread and never become server entities. */
-    fun nextEntityId(): Int
+    fun nextEntityId(world: World): Int
 
     /** Captures the current player channel; all later calls use only that channel snapshot. */
     fun connection(player: Player): BuilderPreviewConnection?
@@ -621,8 +622,7 @@ internal class PacketEventsBuilderPreviewTransport(
     override fun blockStateId(blockData: BlockData): Int =
         SpigotConversionUtil.fromBukkitBlockData(blockData).globalId
 
-    @Suppress("DEPRECATION")
-    override fun nextEntityId(): Int = Bukkit.getUnsafe().nextEntityId()
+    override fun nextEntityId(world: World): Int = nextPacketEntityId(world)
 
     override fun connection(player: Player): BuilderPreviewConnection? = capture(player, attachments)
 

@@ -11,6 +11,7 @@ import com.github.retrooper.packetevents.PacketEventsAPI
 import io.papermc.paper.event.packet.PlayerChunkLoadEvent
 import io.papermc.paper.event.packet.PlayerChunkUnloadEvent
 import org.bukkit.Color
+import org.bukkit.World
 import org.bukkit.block.data.BlockData
 import org.bukkit.entity.BlockDisplay
 import org.bukkit.entity.Player
@@ -43,7 +44,10 @@ class BuilderPacketRendererTest : FunSpec({
                 val packets = object : BuilderPreviewPacketTransport {
                     var nextId = 100
                     override fun blockStateId(blockData: BlockData) = 1
-                    override fun nextEntityId() = nextId++
+                    override fun nextEntityId(world: World): Int {
+                        world.uid shouldBe player.world.uid
+                        return nextId++
+                    }
                     override fun connection(player: Player) = connection
                     override fun targetConnection(player: Player): BuilderPreviewConnection? = null
                 }
@@ -110,7 +114,7 @@ class BuilderPacketRendererTest : FunSpec({
                 val packets = object : BuilderPreviewPacketTransport {
                     var nextId = 100
                     override fun blockStateId(blockData: BlockData) = 1
-                    override fun nextEntityId() = nextId++
+                    override fun nextEntityId(world: World) = nextId++
                     override fun connection(player: Player): BuilderPreviewConnection {
                         capturedViewers += player.uniqueId
                         return object : BuilderPreviewConnection {

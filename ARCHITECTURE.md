@@ -125,7 +125,7 @@ The shared resolver supplies both the shown cell and immutable input offer.
 `USE_ITEM` and matching `PLAYER_BLOCK_PLACEMENT` inputs claim at most one offer
 atomically; main-thread revalidation checks connection, lock, world, item, slot,
 current/input aim and target. At most one native attempt is admitted per player
-per runtime tick. The pinned Paper 1.21.11 native adapter remains the sole block
+per runtime tick. The Paper 1.21.11 and 26.3 native adapter remains the sole block
 and item mutation path. Cancelled sequences are acknowledged on the captured
 connection; redirected use-on inputs also receive authoritative original
 clicked/adjacent block and inventory correction. Close/reset drains pending

@@ -5,7 +5,14 @@ import org.bukkit.block.BlockFace
 import org.bukkit.entity.Player
 import java.lang.reflect.InvocationTargetException
 
-/** Exact Paper 1.21.11 boundary: Bukkit has no API for ordinary player block placement. */
+/** Paper 26.3 timestamps the packet in its constructor. On 1.21.11 only the decoder does. */
+internal fun placementPacketNeedsTimestamp(version: String): Boolean = when (version) {
+    "1.21.11" -> true
+    "26.3" -> false
+    else -> error("Unsupported Paper version for placement assist: $version")
+}
+
+/** Bukkit has no API for ordinary player block placement. */
 internal object PaperBuilderPlacementAssistNative {
     // Cache failures too: an unsupported platform must not rescan classes on every player input.
     private val binding by lazy { runCatching { Binding() } }
@@ -16,12 +23,7 @@ internal object PaperBuilderPlacementAssistNative {
     }
 
     private class Binding {
-        init {
-            check(Bukkit.getMinecraftVersion() == "1.21.11") {
-                "Placement assist native adapter requires Paper 1.21.11; found ${Bukkit.getMinecraftVersion()}"
-            }
-        }
-
+        private val needsTimestamp = placementPacketNeedsTimestamp(Bukkit.getMinecraftVersion())
         private val craftPlayer = Class.forName("org.bukkit.craftbukkit.entity.CraftPlayer")
         private val serverPlayer = Class.forName("net.minecraft.server.level.ServerPlayer")
         private val listener = Class.forName("net.minecraft.server.network.ServerGamePacketListenerImpl")
@@ -40,7 +42,7 @@ internal object PaperBuilderPlacementAssistNative {
         private val newVector = vector.getConstructor(Double::class.javaPrimitiveType, Double::class.javaPrimitiveType, Double::class.javaPrimitiveType)
         private val newHit = hit.getConstructor(vector, direction, position, Boolean::class.javaPrimitiveType)
         private val newPacket = packet.getConstructor(hand, hit, Int::class.javaPrimitiveType)
-        private val timestamp = packet.getField("timestamp")
+        private val timestamp = if (needsTimestamp) packet.getField("timestamp") else null
         private val useItemOn = listener.getMethod("handleUseItemOn", packet)
 
         fun place(player: Player, support: BuilderBlockPos, face: BlockFace, sequence: Int) {
@@ -53,8 +55,7 @@ internal object PaperBuilderPlacementAssistNative {
                 // This is the complete normal handler, synchronously on its owning thread:
                 // reach/spawn checks, interaction and placement events, inventory and physics.
                 val nativePacket = newPacket.newInstance(mainHand, nativeHit, sequence)
-                // Paper initializes this in the wire constructor, not the public constructor.
-                timestamp.setLong(nativePacket, System.currentTimeMillis())
+                timestamp?.setLong(nativePacket, System.currentTimeMillis())
                 useItemOn.invoke(connection.get(getHandle.invoke(player)), nativePacket)
             } catch (failure: InvocationTargetException) {
                 throw failure.targetException

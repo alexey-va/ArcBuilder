@@ -7,6 +7,7 @@ import org.bukkit.Bukkit
 import org.bukkit.Color
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.World
 import org.bukkit.block.data.BlockData
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
@@ -330,7 +331,7 @@ internal class BuilderBlockDisplayRenderer(
                     planningWork.capture(::current) {
                         if (addedIndex < added.size) {
                             val displayKey = added[addedIndex++]
-                            entities[displayKey] = packetDisplay(byKey.getValue(displayKey), previous?.entities?.get(displayKey))
+                            entities[displayKey] = packetDisplay(player.world, byKey.getValue(displayKey), previous?.entities?.get(displayKey))
                             false
                         } else {
                             // Keep the old scene throughout preparation, then publish one complete delta.
@@ -813,11 +814,11 @@ internal class BuilderBlockDisplayRenderer(
         delta.retained.forEach { displayKey ->
             val previousDisplay = previousEntities.getValue(displayKey)
             nextEntities[displayKey] = if (displayKey is DisplayKey.Part)
-                packetDisplay(nextSpecs.getValue(displayKey), previousDisplay) else previousDisplay
+                packetDisplay(player.world, nextSpecs.getValue(displayKey), previousDisplay) else previousDisplay
         }
         delta.added.forEach { displayKey ->
             val spec = nextSpecs.getValue(displayKey)
-            nextEntities[displayKey] = packetDisplay(spec)
+            nextEntities[displayKey] = packetDisplay(player.world, spec)
         }
         val scene = Scene(player.world.uid, nextEntities)
         // Publish before enqueueing so cleanup can remove even a partially sent scene.
@@ -825,8 +826,8 @@ internal class BuilderBlockDisplayRenderer(
         syncScene(key)
     }
 
-    private fun packetDisplay(spec: DisplaySpec, previous: BuilderPacketDisplay? = null) = BuilderPacketDisplay(
-        entityId = previous?.entityId ?: packets.nextEntityId(), uuid = previous?.uuid ?: UUID.randomUUID(),
+    private fun packetDisplay(world: World, spec: DisplaySpec, previous: BuilderPacketDisplay? = null) = BuilderPacketDisplay(
+        entityId = previous?.entityId ?: packets.nextEntityId(world), uuid = previous?.uuid ?: UUID.randomUUID(),
         x = spec.x, y = spec.y, z = spec.z,
         blockStateId = packets.blockStateId(spec.blockData),
         scaleX = spec.scaleX, scaleY = spec.scaleY, scaleZ = spec.scaleZ,

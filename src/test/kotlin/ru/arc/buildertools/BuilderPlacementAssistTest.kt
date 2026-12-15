@@ -1,5 +1,6 @@
 package ru.arc.buildertools
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.mockk.every
@@ -36,6 +37,24 @@ import java.util.UUID
 import kotlin.math.abs
 
 class BuilderPlacementAssistTest : FunSpec({
+    test("only the legacy native packet requires an explicit timestamp") {
+        placementPacketNeedsTimestamp("1.21.11") shouldBe true
+        placementPacketNeedsTimestamp("26.3") shouldBe false
+        shouldThrow<IllegalStateException> { placementPacketNeedsTimestamp("26.4") }
+    }
+
+    test("creative placement accepts a native success without consuming the held stack") {
+        AssistFixture().use { f ->
+            every { f.player.gameMode } returns GameMode.CREATIVE
+            f.seed()
+            f.onNative = { support, face -> f.place(support.relative(face), support) }
+            f.helper.accept(f.input(checkNotNull(f.offer())))
+            f.calls shouldBe 1
+            f.material(f.position(2)) shouldBe Material.STONE
+            f.player.inventory.itemInMainHand.amount shouldBe 32
+        }
+    }
+
     test("two committed native blocks expose one offer and ticks never place") {
         AssistFixture().use { f ->
             f.helper.command(f.player, listOf("line"))
