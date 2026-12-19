@@ -25,7 +25,8 @@ reverse order. Startup fails closed if a required runtime invariant is not met.
 
 ## Command path
 
-`/builder` is bound by `BuilderToolsModule` and delegated to one
+`BuilderToolsModule` binds `/builder`, owns `admin`, local-console-only `debug`
+and `reload` even while tools are disabled, and delegates gameplay to one
 `BuilderToolsRuntime`. Root literals live in `BuilderRootCommand` inside
 `BuilderToolsExperience.kt`; tab completion and dispatch live in
 `BuilderToolsRuntime`.

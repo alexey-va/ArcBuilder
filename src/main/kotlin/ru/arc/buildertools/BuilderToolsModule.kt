@@ -3,6 +3,8 @@ package ru.arc.buildertools
 import org.bukkit.command.Command
 import org.bukkit.command.CommandExecutor
 import org.bukkit.command.CommandSender
+import org.bukkit.command.ConsoleCommandSender
+import org.bukkit.command.RemoteConsoleCommandSender
 import org.bukkit.command.TabCompleter
 import org.bukkit.entity.Player
 import ru.arc.ARC
@@ -85,8 +87,18 @@ object BuilderToolsModule : PluginModule, CommandExecutor, TabCompleter {
     }
 
     override fun onCommand(sender: CommandSender, command: Command, label: String, args: Array<out String>): Boolean {
-        if (args.firstOrNull()?.equals("reload", ignoreCase = true) == true) {
-            return reload(sender, args)
+        when (args.firstOrNull()?.lowercase()) {
+            "reload" -> return reload(sender, args)
+            "admin" -> return summary(sender, args)
+            "debug" -> {
+                when {
+                    !sender.localConsole() -> deny(sender)
+                    args.size != 1 -> sender.sendMessage("/builder debug")
+                    else -> sender.sendMessage(runtime?.debugSnapshot()
+                        ?: "ARC_BUILDER_TOOLS version=${ARC.instance.pluginMeta.version} enabled=false state=${if (reloadFailedClosed) "failed" else "disabled"}")
+                }
+                return true
+            }
         }
         val active = runtime
         if (active == null) {
@@ -103,11 +115,58 @@ object BuilderToolsModule : PluginModule, CommandExecutor, TabCompleter {
         alias: String,
         args: Array<out String>,
     ): List<String> {
+        if (args.firstOrNull().equals("debug", true)) {
+            return if (args.size == 1 && sender.localConsole()) listOf("debug") else emptyList()
+        }
+        if (args.firstOrNull().equals("admin", true) && args.size > 1) return emptyList()
         val suggestions = runtime?.onTabComplete(sender, command, alias, args).orEmpty()
-        if (args.size != 1 || !sender.hasPermission(RELOAD_PERMISSION)) return suggestions
-        return (suggestions + "reload")
-            .distinct()
-            .filter { it.startsWith(args[0], ignoreCase = true) }
+        if (args.size != 1) return suggestions
+        val extra = buildList {
+            if (sender.hasPermission(RELOAD_PERMISSION)) add("reload")
+            if (sender.canAdmin()) add("admin")
+            if (sender.localConsole()) add("debug")
+        }
+        return suggestions + extra.filter { it.startsWith(args[0], ignoreCase = true) }
+    }
+
+    private fun CommandSender.localConsole() = this is ConsoleCommandSender && this !is RemoteConsoleCommandSender
+
+    private fun CommandSender.canAdmin() = localConsole() ||
+        this is Player && isOnline && hasPermission("arcbuild.admin")
+
+    private fun deny(sender: CommandSender) {
+        sender.sendMessage(checkNotNull(messages).render("errors.no-permission", BuilderLocalePolicy.localeTag(sender as? Player)))
+    }
+
+    private fun summary(sender: CommandSender, args: Array<out String>): Boolean {
+        if (!sender.canAdmin()) {
+            deny(sender)
+            return true
+        }
+        val catalog = checkNotNull(messages)
+        val locale = BuilderLocalePolicy.localeTag(sender as? Player)
+        if (args.size != 1) {
+            sender.sendMessage(catalog.render("admin.usage", locale))
+            return true
+        }
+        val active = runtime
+        val state = when {
+            reloadFailedClosed -> "down"
+            active == null -> "disabled"
+            else -> active.runtimeHealthContribution().state.wireName
+        }
+        sender.sendMessage(catalog.render("admin.$state", locale))
+        if (active != null) {
+            sender.sendMessage(catalog.render("admin.activity", locale, mapOf(
+                "operations" to catalog.literal(active.activeOperations),
+                "projects" to catalog.literal(active.unfinishedProjects),
+            )))
+            if (active.systemBookCount > 0 && BuilderSystemBookIssuer.canIssue(sender)) {
+                sender.sendMessage(catalog.render(if (sender is Player) "admin.book" else "admin.give", locale))
+            }
+        }
+        if (sender.hasPermission(RELOAD_PERMISSION)) sender.sendMessage(catalog.render("admin.reload", locale))
+        return true
     }
 
     fun rejectUnsafeAuctionSale(player: Player) {

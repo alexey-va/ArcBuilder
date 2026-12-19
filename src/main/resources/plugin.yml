@@ -91,6 +91,9 @@ permissions:
   arcbuild.book.cooldown.bypass:
     description: Bypass the durable build-book application cooldown
     default: op
+  arcbuild.admin:
+    description: View the ArcBuilder overview and permitted maintenance commands
+    default: op
   arcbuild.admin.reload:
     description: Validate and reload ArcBuilder configuration without restarting the server
     default: op

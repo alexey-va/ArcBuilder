@@ -349,6 +349,17 @@ safety:
 
 locales:
   ru:
+    admin:
+      disabled: "<prefix><#ff9f0f>Инструменты строительства отключены"
+      starting: "<prefix><#e6fff3>Восстанавливаем стройки"
+      up: "<prefix><#72ebc5>Строительство доступно"
+      degraded: "<prefix><#ff9f0f>Часть функций недоступна"
+      down: "<prefix><#c42323>Строительство приостановлено"
+      activity: "<#e8dfd2>Операций <#72ebc5><operations> <#8c8c8c>· <#e8dfd2>Незавершённых строек <#72ebc5><projects>"
+      book: "<#d48763>/builder systembook <схема> <#e8dfd2>— получить книгу"
+      give: "<#d48763>/builder systembook <игрок> <схема> <#e8dfd2>— выдать книгу"
+      reload: "<#d48763>/builder reload <#e8dfd2>— применить настройки"
+      usage: "<#d48763>/builder admin <#e8dfd2>— сводка строительства"
     assist:
       enabled: "<prefix><#72ebc5>Помощник строительства включён. <click:run_command:'/builder assist off'><underlined>Выключить</underlined></click>"
       disabled-v2: "<prefix><#e8dfd2>Помощник строительства выключен. <click:run_command:'/builder assist on'><underlined>Включить</underlined></click>"
@@ -1499,6 +1510,17 @@ locales:
       crown: "<hover:show_text:'Создаёт сгенерированную листву дерева вокруг выбранной опоры.'>Крона</hover>"
       undo: "<hover:show_text:'Готовит обратный план для последней завершённой операции.'>Отмена</hover>"
   en:
+    admin:
+      disabled: "<prefix><yellow>Building tools are disabled"
+      starting: "<prefix><white>Restoring construction projects"
+      up: "<prefix><green>Building tools are available"
+      degraded: "<prefix><yellow>Some features are unavailable"
+      down: "<prefix><red>Construction is suspended"
+      activity: "<gray>Operations <white><operations> <dark_gray>· <gray>Unfinished projects <white><projects>"
+      book: "<gold>/builder systembook <id> <gray>— get a book"
+      give: "<gold>/builder systembook <player> <id> <gray>— give a book"
+      reload: "<gold>/builder reload <gray>— apply settings"
+      usage: "<gold>/builder admin <gray>— construction summary"
     assist:
       enabled: "<prefix><#72ebc5>Placement assistant enabled. <click:run_command:'/builder assist off'><underlined>Disable</underlined></click>"
       disabled-v2: "<prefix><#e8dfd2>Placement assistant disabled. <click:run_command:'/builder assist on'><underlined>Enable</underlined></click>"

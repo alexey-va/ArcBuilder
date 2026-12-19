@@ -7,6 +7,8 @@ internal class BuilderConstructionProjectIndex {
     private val records = linkedMapOf<UUID, BuilderConstructionProjectRecord>()
     private val unfinished = linkedSetOf<UUID>()
     val history: Map<UUID, BuilderConstructionProjectRecord> get() = records
+    val unfinishedCount: Int get() = unfinished.size
+    fun firstUnfinished() = unfinished.firstOrNull()?.let(records::getValue)
 
     fun install(record: BuilderConstructionProjectRecord) {
         records[record.projectId] = record

@@ -82,6 +82,8 @@ class BuilderConstructionProjectDomainTest : FunSpec({
         val held = active(UUID.randomUUID()).recoveryRequired(createdAt + 2)
         val index = BuilderConstructionProjectIndex()
         listOf(first, finished, second, held).forEach(index::install)
+        index.unfinishedCount shouldBe 3
+        index.firstUnfinished() shouldBe first
         val original = index.candidates { true }
         val next = first.advanced(createdAt + 2)
         index.install(next)

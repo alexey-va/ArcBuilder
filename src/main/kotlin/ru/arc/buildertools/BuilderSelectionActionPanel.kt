@@ -20,6 +20,7 @@ import ru.arc.paper.actionpanel.ActionPanelViewMotion
 import ru.arc.paper.actionpanel.PaperActionPanels
 import ru.arc.paper.display.PaperPacketDisplays
 import ru.arc.text.LocalizedMiniMessage
+import java.util.EnumMap
 import java.util.UUID
 
 internal enum class BuilderPanelAction {
@@ -94,6 +95,8 @@ internal class BuilderSelectionActionPanel(
     private val options = ActionPanelOptions(
         ActionPanelInputProfile.ENTITY_BOTH, settings.reach, settings.suppressSelectionGlow, false, ActionPanelDepth.VIEW_OVERLAY,
     )
+    // A runtime owns one immutable catalog. Client-supplied locale tags must not grow this cache indefinitely.
+    private val actionLabels = linkedMapOf<String, EnumMap<BuilderPanelAction, Component>>()
     private var closed = false
     private val panels = PaperActionPanels(plugin, displays, this)
     private val guidanceSuppression = BuilderGuidanceSuppression(plugin, "selection-panel")
@@ -121,9 +124,15 @@ internal class BuilderSelectionActionPanel(
         require(current.actions.size <= BuilderPanelAction.entries.size)
         val actions = current.actions.distinct()
         val locale = BuilderLocalePolicy.localeTag(player)
+        val labels = actionLabels.getOrPut(locale) {
+            if (actionLabels.size >= 8) actionLabels.remove(actionLabels.keys.first())
+            EnumMap(BuilderPanelAction::class.java)
+        }
         val layout = ActionPanelLayouts.twoColumn(
             actions.map { action ->
-                ActionPanelAction(action, messages.render("selection-panel.actions.${action.localeKey}", locale))
+                ActionPanelAction(action, labels.getOrPut(action) {
+                    messages.render("selection-panel.actions.${action.localeKey}", locale)
+                })
             },
             current.status,
             current.pagination,
@@ -166,6 +175,7 @@ internal class BuilderSelectionActionPanel(
     override fun close() {
         if (closed) return
         closed = true
+        actionLabels.clear()
         try {
             panels.close()
         } finally {

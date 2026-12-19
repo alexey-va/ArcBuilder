@@ -42,6 +42,36 @@ class BuilderSelectionActionPanelTest : StringSpec({
     beforeTest { BuilderLocalePolicy.configure("ru", false) }
     afterSpec { BuilderLocalePolicy.configure("ru", false) }
 
+    "static action labels render once per locale and generation while status and actions stay live" {
+        val messages = mockk<LocalizedMiniMessage>()
+        every { messages.render(any(), any(), any()) } answers {
+            Component.text("${secondArg<String>()}:${firstArg<String>()}")
+        }
+        PanelHarness(localizedMessages = messages).use { h ->
+            h.current = h.current!!.copy(actions = listOf(BuilderPanelAction.FILL, BuilderPanelAction.COPY))
+            repeat(20) { tick ->
+                h.current = h.current!!.copy(status = Component.text("selection $tick"))
+                val layout = checkNotNull(h.panel.frame(h.player)).layout
+                layout.labels.single { it.key == "status" }.text shouldBe h.current!!.status
+            }
+            verify(exactly = 2) { messages.render(any(), "ru", any()) }
+            BuilderLocalePolicy.configure("ru", true)
+            every { h.player.locale() } returns Locale.ENGLISH
+            h.current = h.current!!.copy(actions = listOf(BuilderPanelAction.COPY))
+            checkNotNull(h.panel.frame(h.player)).layout.buttons.single().text shouldBe
+                Component.text("en:selection-panel.actions.copy")
+            BuilderLocalePolicy.configure("ru", false)
+            checkNotNull(h.panel.frame(h.player)).layout.buttons.single().text shouldBe
+                Component.text("ru:selection-panel.actions.copy")
+            verify(exactly = 2) { messages.render(any(), "ru", any()) }
+        }
+        PanelHarness(localizedMessages = messages).use { h ->
+            h.current = h.current!!.copy(actions = listOf(BuilderPanelAction.COPY))
+            checkNotNull(h.panel.frame(h.player))
+            verify(exactly = 2) { messages.render("selection-panel.actions.copy", "ru", any()) }
+        }
+    }
+
     "last draft clears the panel without scanning and the next draft can reopen it" {
         MockBukkitTestRuntime.open().use { PanelHarness().use { h ->
             h.panel.tick(active = false)

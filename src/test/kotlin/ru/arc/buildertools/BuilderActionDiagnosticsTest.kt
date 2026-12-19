@@ -109,8 +109,10 @@ class BuilderActionDiagnosticsTest : StringSpec({
         repeat(3) { diagnostics.constructionBlocked(context().copy(action = "construction_step"), "lands_build_permission") }
         records shouldHaveSize 1
         records.single() shouldContain "outcome=blocked reason=lands_build_permission"
+        repeat(2) { diagnostics.firstConstructionBlocker() shouldBe (operation to "construction_step:lands_build_permission") }
 
         diagnostics.constructionAllowed(operation)
+        diagnostics.firstConstructionBlocker() shouldBe null
         diagnostics.constructionAllowed(operation)
 
         records shouldHaveSize 2

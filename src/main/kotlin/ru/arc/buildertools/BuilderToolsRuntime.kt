@@ -4489,6 +4489,37 @@ internal class BuilderToolsRuntime(
 
     internal fun runtimeHealthContribution(): RuntimeHealthContribution = runtimeHealth.get()
 
+    internal val unfinishedProjects get() = constructionIndex.unfinishedCount
+    internal val activeOperations get() = operationLocks.activeOperationCount
+    internal val systemBookCount get() = systemBuildBookIds.size
+
+    /** Main-thread projection only. Reload preflight and clipboard expiry are deliberately not invoked. */
+    internal fun debugSnapshot(): String {
+        val health = runtimeHealthContribution()
+        val book = books.health()
+        val blocker = actionDiagnostics.firstConstructionBlocker()
+        val project = blocker?.first?.let(constructionProjects::get) ?: constructionIndex.firstUnfinished()
+        return debugLine.line(
+            "version" to plugin.pluginMeta.version, "enabled" to true, "state" to health.state.wireName,
+            "health_refresh_ticks" to config.healthRefreshPeriodTicks,
+            "blocks_per_tick" to config.blocksPerTick, "max_changes" to config.maxChanges,
+            "lands_required" to capturedRequireLands, "lands" to (HookRegistry.landsHook != null),
+            "coreprotect_required" to config.requireCoreProtect, "coreprotect" to (coreProtect != null),
+            "book_contracts" to config.bookContractsEnabled, "registry_ready" to book.registryReady,
+            "registry_failed" to book.registryFailed, "drafts_ready" to book.draftJournalReady,
+            "recovery_blocked" to (recoveryBlocked || book.recoveryBlocked), "recoveries" to playerRecoveries.pendingCount,
+            "delivery_waiting" to book.deliveryWaitingForSpace, "pending_releases" to book.reservationReleaseBacklog,
+            "selections" to selections.pendingCount, "previews" to previews.pendingCount, "operations" to activeOperations,
+            "system_books" to systemBookCount, "projects" to unfinishedProjects, "writes" to constructionWrites.size,
+            "starts" to constructionStarts.size, "completions" to constructionCompletions.size,
+            "locks" to constructionLocks.size, "rollbacks" to rollbackPending.size,
+            "sample_stage" to (project?.state ?: "none"),
+            "sample_progress" to (project?.let { "${it.cursor}/${it.steps.size}" } ?: "none"),
+            "sample_blocker" to (blocker?.second ?: "none"),
+            "omitted" to (unfinishedProjects - 1).coerceAtLeast(0),
+        )
+    }
+
     internal fun isPlayerLeaseActive(playerId: UUID): Boolean = operationLocks.isPlayerLocked(playerId)
 
     internal fun loadedConstructionProject(operationId: UUID): BuilderConstructionProjectRecord? =

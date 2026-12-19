@@ -118,6 +118,9 @@ internal class BuilderActionDiagnostics(
         Attempt(UUID.randomUUID(), context).outcome("state_changed", state, "cursor" to cursor)
     }
 
+    fun firstConstructionBlocker(): Pair<UUID, String>? =
+        constructionIssues.entries.firstOrNull()?.let { (key, issue) -> key.first to "${key.second}:${issue.reason}" }
+
     fun clear() { constructionIssues.clear() }
 
     inner class Attempt internal constructor(val id: UUID, private var context: BuilderActionContext) {

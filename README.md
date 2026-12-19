@@ -10,6 +10,14 @@ drafts, pricing, activation, copying, selling, and one-time-use protection.
 ArcBuilder requires ARC, ArcCore and PacketEvents. See the
 [consumer manifest](arc-core-consumer.toml) for the pinned arc-core release.
 
+## Administration
+
+`/builder admin` shows tool availability, activity and permitted commands to online
+administrators with `arcbuild.admin` and the local console. Reload and system-book
+issuance keep their separate permissions and command syntax. Only the local console
+can use `/builder debug` to read bounded recovery, dependency and project counters
+and one unfinished project's stage, progress and blocker. Neither command starts work.
+
 ## Player flow
 
 - `/builder assist on` enables one persistent automatic helper; `off` disables

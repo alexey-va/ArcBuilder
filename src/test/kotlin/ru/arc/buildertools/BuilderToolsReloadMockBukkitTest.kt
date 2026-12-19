@@ -5,6 +5,13 @@ import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
+import io.mockk.every
+import io.mockk.mockk
+import net.kyori.adventure.text.Component
+import org.bukkit.command.BlockCommandSender
+import org.bukkit.command.CommandSender
+import org.bukkit.command.RemoteConsoleCommandSender
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import ru.arc.config.ConfigManager
 import ru.arc.config.Config
@@ -17,6 +24,87 @@ import java.security.MessageDigest
 import java.util.Locale
 
 class BuilderToolsReloadMockBukkitTest : FunSpec({
+    test("disabled tools still provide a permission-aware summary and only local console sees diagnostics") {
+        withReloadPlugin { paper, plugin ->
+            val command = checkNotNull(plugin.getCommand("builder"))
+            val player = paper.addPlayer("BuilderPlayer").apply { addAttachment(plugin, "arcbuild.use", true) }
+            val admin = paper.addPlayer("BuilderAdmin").apply { isOp = true }
+            val observer = paper.addPlayer("BuilderObserver").apply { addAttachment(plugin, "arcbuild.admin", true) }
+            val console = paper.server.consoleSender
+            for (sender in listOf(player, admin, observer)) {
+                for (line in listOf("builder debug", "arcbuilder:builder DeBUg extra")) {
+                    paper.server.dispatchCommand(sender, line) shouldBe true
+                    plain(sender.nextComponentMessage()) shouldContain "нет доступа"
+                }
+                command.tabComplete(sender, "builder", arrayOf("de")) shouldBe emptyList()
+                command.tabComplete(sender, "builder", arrayOf("debug", "")) shouldBe emptyList()
+                command.tabComplete(sender, "builder", arrayOf("")) shouldNotContain "debug"
+            }
+            for (sender in listOf<CommandSender>(mockk<RemoteConsoleCommandSender>(), mockk<BlockCommandSender>())) {
+                val replies = mutableListOf<Component>()
+                every { sender.sendMessage(capture(replies)) } returns Unit
+                every { sender.hasPermission(any<String>()) } returns true
+                for (action in listOf("admin", "debug")) {
+                    command.execute(sender, "builder", arrayOf(action)) shouldBe true
+                    plain(replies.last()) shouldContain "нет доступа"
+                    command.tabComplete(sender, "builder", arrayOf(action)) shouldBe emptyList()
+                }
+            }
+            paper.server.dispatchCommand(player, "builder admin") shouldBe true
+            plain(player.nextComponentMessage()) shouldContain "нет доступа"
+            command.tabComplete(player, "builder", arrayOf("ad")) shouldBe emptyList()
+            command.tabComplete(admin, "builder", arrayOf("Ad")) shouldBe listOf("admin")
+            paper.server.dispatchCommand(observer, "builder admin") shouldBe true
+            plain(observer.nextComponentMessage()) shouldContain "отключены"
+            observer.nextComponentMessage() shouldBe null
+            paper.server.dispatchCommand(admin, "builder admin") shouldBe true
+            plain(admin.nextComponentMessage()) shouldContain "отключены"
+            plain(admin.nextComponentMessage()) shouldContain "/builder reload"
+            admin.nextComponentMessage() shouldBe null
+            command.tabComplete(console, "builder", arrayOf("dEb")) shouldBe listOf("debug")
+            paper.server.dispatchCommand(console, "builder debug") shouldBe true
+            plain(awaitConsoleMessage(paper)) shouldContain "enabled=false state=disabled"
+        }
+    }
+
+    test("active diagnostics preserve selections and show health, counters and the correct book syntax") {
+        withReloadPlugin { paper, plugin ->
+            prepareEnabledReloadFixture(plugin)
+            val console = paper.server.consoleSender
+            paper.server.dispatchCommand(console, "builder reload") shouldBe true
+            awaitConsoleMessage(paper)
+            awaitBuilderUp(paper)
+            val active = checkNotNull(activeRuntime())
+            val world = paper.addSimpleWorld("summary-test")
+            val player = paper.addPlayer("BuilderOperator").apply { isOp = true }
+            val selections = BuilderToolsRuntime::class.java.getDeclaredField("selections").apply { isAccessible = true }
+                .get(active) as BuilderSelectionController
+            val corner = BuilderBlockPos(world.uid, 1, 64, 1)
+            selections.set(player.uniqueId, corner, true)
+            fun snapshot(): String {
+                paper.server.dispatchCommand(console, "builder dEbUg") shouldBe true
+                return plain(awaitConsoleMessage(paper))
+            }
+            val first = snapshot()
+            snapshot() shouldBe first
+            for (field in listOf("version=${plugin.pluginMeta.version}", "enabled=true state=up", "selections=1",
+                "system_books=1", "drafts_ready=true", "sample_stage=none", "locks=0", "operations=0")) first shouldContain field
+            first shouldNotContain player.name.lowercase()
+            first shouldNotContain player.uniqueId.toString()
+            paper.server.dispatchCommand(console, "builder admin") shouldBe true
+            val summary = List(4) { plain(awaitConsoleMessage(paper)) }.joinToString(" ")
+            summary shouldContain "строительство доступно"
+            summary shouldContain "незавершённых строек 0"
+            summary shouldContain "/builder systembook <игрок> <схема>"
+            summary shouldNotContain "selections="
+            paper.server.dispatchCommand(player, "builder admin") shouldBe true
+            val personal = List(4) { plain(player.nextComponentMessage()) }.joinToString(" ")
+            personal shouldContain "/builder systembook <схема>"
+            personal shouldNotContain "debug"
+            selections.first(player.uniqueId, world.uid) shouldBe corner
+        }
+    }
+
     test("book placement switches refuse busy reload and reach the replacement presentation after draining") {
         withReloadPlugin { paper, plugin ->
             prepareEnabledReloadFixture(plugin)
