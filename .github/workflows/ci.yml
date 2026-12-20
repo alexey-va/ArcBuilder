@@ -28,7 +28,7 @@ jobs:
           java-version: "25"
       - name: Verify arc-core consumer architecture
         uses: alexey-va/arc-core/.github/actions/verify-consumer@7606a5039876f3f949657655e5364f41593aa8dd
-      - uses: alexey-va/arc-core/.github/actions/paper-tests@1a70bc5109925f4ddbdd1d30354dcd814dfdd312
+      - uses: alexey-va/arc-core/.github/actions/paper-tests@1346f3a75e6012700ad3a36161eace8e0fa41bad
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
       - name: Unit tests and production JAR
         run: ./gradlew --init-script "$PAPER_TEST_INIT" --no-daemon --build-cache test shadowJar
@@ -82,7 +82,7 @@ jobs:
           java-version: "25"
       - name: Verify arc-core consumer architecture
         uses: alexey-va/arc-core/.github/actions/verify-consumer@7606a5039876f3f949657655e5364f41593aa8dd
-      - uses: alexey-va/arc-core/.github/actions/paper-tests@1a70bc5109925f4ddbdd1d30354dcd814dfdd312
+      - uses: alexey-va/arc-core/.github/actions/paper-tests@1346f3a75e6012700ad3a36161eace8e0fa41bad
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
       - name: MySQL migrations, contention, recovery, and anti-duplication
         run: ./gradlew --init-script "$PAPER_TEST_INIT" --no-daemon integrationTest
@@ -108,12 +108,11 @@ jobs:
           distribution: temurin
           java-version: "25"
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
-      - uses: alexey-va/arc-core/.github/actions/paper-e2e@1a70bc5109925f4ddbdd1d30354dcd814dfdd312
+      - uses: alexey-va/arc-core/.github/actions/paper-e2e@1346f3a75e6012700ad3a36161eace8e0fa41bad
       - name: Test ArcBuilder on real Paper
         shell: bash
         run: |
-          bash "$PAPER_E2E_RUN" build/plugwright plugwrightTest
-          git diff --exit-code -- src/test/e2e/package-lock.json
+          bash "$PAPER_E2E_RUN" build/plugwright --shared-client plugwrightTest
       - name: Upload E2E results and Paper logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

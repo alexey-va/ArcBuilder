@@ -8,7 +8,7 @@ They do not render the Minecraft client.
 
 ```bash
 bash ../arc-core/.github/actions/paper-e2e/prepare.sh
-TEST_TIMEOUT=60000 bash ../arc-core/.github/actions/paper-e2e/run.sh build/plugwright plugwrightTest
+TEST_TIMEOUT=60000 bash ../arc-core/.github/actions/paper-e2e/run.sh build/plugwright --shared-client plugwrightTest
 ```
 
 The Gradle preparation task also validates both plugin descriptors, SHA-256

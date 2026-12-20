@@ -153,8 +153,8 @@ tasks {
 }
 
 // E2E uses the same separate service provider and API owner as production.
-val e2eArcVersion = "1.4.654"
-val e2eArcSha256 = "d9b2e732244b835fd58bf60c8d77db92e9c20ce326c8c3b906ace47a4cb45a40"
+val e2eArcVersion = "1.4.657"
+val e2eArcSha256 = "b29f983f62fb783e80612f476d60af11b50870ea4bbc0895c92a9b73b78a02f3"
 val e2eArcCoreVersion = "0.1.33"
 val e2eArcCoreSha256 = "d1498779d74425d7569772d890e737e5f1139813effca7ad1693aba7d3984657"
 val e2eArcJar = providers.gradleProperty("e2eArcJar").map { file(it) }
@@ -243,7 +243,7 @@ plugwright {
         url("https://cdn.modrinth.com/data/1u6JkXh5/versions/YFnqiUlL/worldedit-bukkit-7.4.6.jar")
     }
     runDir.set(layout.buildDirectory.dir("plugwright"))
-    testsDir.set(layout.projectDirectory.dir("src/test/e2e"))
+    testsDir.set(layout.buildDirectory.dir("paper-client/e2e"))
     downloadNode.set(true)
     nodeVersion.set("22.14.0")
     acceptEula.set(true)
