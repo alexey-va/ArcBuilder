@@ -239,7 +239,7 @@ class BuilderPacketAttachmentTest : FunSpec({
         File("build/reports/placement-assist-v3/compact-frame-budget-trace.json").apply {
             parentFile.mkdirs()
             writeText(GsonBuilder().setPrettyPrinting().create().toJson(mapOf(
-                "evidence" to "simulated-budget; actual production PE 2.12.1 packet wrappers decoded by test",
+                "evidence" to "simulated-budget; PacketEvents 2.15.1 packet wrappers decoded by test",
                 "nativeClientObserved" to false,
                 "atomicity" to "whole-list budget admission, not pixel or client-frame atomicity",
                 "clock" to "synthetic admission step, timestampMs = step * 50; not measured runtime",
@@ -868,7 +868,7 @@ private fun WrapperPlayServerEntityMetadata.metadataValue(index: Int): Any? =
 
 /** PacketEvents entity metadata wrappers need a protocol version, but these tests use no live connection. */
 private class TestPacketEventsApi : PacketEventsAPI<Any>() {
-    private val server = ServerManager { ServerVersion.V_1_21_11 }
+    private val server = ServerManager { ServerVersion.V_26_3 }
     private val netty = NettyManagerImpl()
 
     override fun getServerManager() = server

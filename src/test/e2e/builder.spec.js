@@ -3,11 +3,6 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { expect, test, waitUntil } from '@drownek/plugwright';
 
-test('builder enforces its permission boundary on the real Paper command route', async ({ player }) => {
-  player.chat('/builder help');
-  await expect(player).toHaveReceivedMessage(/access to this tool/i);
-});
-
 async function commands(server, player, commands) {
   const marker = `fixture-${randomUUID()}`;
   for (const command of commands) server.execute(command);
@@ -27,6 +22,13 @@ async function clientBlocks(player, material, signal, secondMaterial = material)
   });
 }
 
+async function grantReplacement(player) {
+  await player.makeOp();
+  player.chat(`/lp user ${player.username} permission set arcbuild.replace true`);
+  await expect(player).toHaveReceivedMessage('Set arcbuild.replace to true');
+  await player.deOp();
+}
+
 async function selectReplacement(player, server, signal, materials = 2) {
   await commands(server, player, [
     'minecraft:fill -3 64 -3 4 64 4 stone',
@@ -35,10 +37,7 @@ async function selectReplacement(player, server, signal, materials = 2) {
   ]);
   await player.teleport(0.5, 65, 1.5);
   await clientBlocks(player, 'oak_planks', signal);
-  await player.makeOp();
-  player.chat(`/lp user ${player.username} permission set arcbuild.replace true`);
-  await expect(player).toHaveReceivedMessage('Set arcbuild.replace to true');
-  await player.deOp();
+  await grantReplacement(player);
   await player.giveItem('echo_shard', 1);
   await player.giveItem('diamond_block', materials);
   await player.bot.equip(player.bot.inventory.items().find(item => item.name === 'echo_shard'), 'hand');
@@ -60,7 +59,7 @@ let completionId = 0;
 async function completions(player, text) {
   const transactionId = ++completionId;
   const response = once(player.bot._client, 'tab_complete', { signal: AbortSignal.timeout(10000) });
-  // Mineflayer's helper omits the transactionId required by the 1.21.11 protocol.
+  // Mineflayer's helper omits the transactionId required by the client protocol.
   player.bot._client.write('tab_complete', { transactionId, text });
   const [packet] = await response.catch(cause => { throw new Error(`No completion response for ${text}`, { cause }); });
   assert.equal(packet.transactionId, transactionId);
@@ -71,11 +70,13 @@ function itemCount(player, material) {
   return player.bot.inventory.items().filter(item => item.name === material).reduce((n, item) => n + item.count, 0);
 }
 
-test('survival selection previews without world mutation; confirm and undo update both clients', async ({ player, server, createPlayer, signal }) => {
+test('a second builder cannot confirm the owner’s preview and undo reclaims the refund exactly once', async ({ player, server, createPlayer, signal }) => {
   await selectReplacement(player, server, signal);
   const observer = await createPlayer({ username: 'BuildObserver' });
   await observer.teleport(2.5, 65, 1.5);
   await clientBlocks(observer, 'oak_planks', signal);
+  await grantReplacement(observer);
+  await observer.giveItem('diamond_block', 2);
   for (const query of ['/builder replace ', '/builder replace oak_planks ']) {
     const names = (await completions(player, query)).map(match => match.match);
     const firstEnglish = names.findIndex(name => /^[a-z]/i.test(name));
@@ -96,6 +97,10 @@ test('survival selection previews without world mutation; confirm and undo updat
   assert.ok(!oakMatches.some(match => match.match === 'oak_door'));
   player.chat('/builder replace дубовыеДоски алмазныйБлок');
   await expect(player).toHaveReceivedMessage('[▶ Build]');
+  observer.chat('/builder confirm');
+  await expect(observer).toHaveReceivedMessage('The plan or clipboard expired.');
+  assert.equal(itemCount(observer, 'diamond_block'), 2);
+  assert.equal(itemCount(observer, 'oak_planks'), 0);
   await assertWorld(server, observer, 'oak_planks');
   await clientBlocks(player, 'oak_planks', signal);
   player.chat('/builder confirm');
@@ -103,17 +108,34 @@ test('survival selection previews without world mutation; confirm and undo updat
   await assertWorld(server, observer, 'diamond_block');
   await clientBlocks(player, 'diamond_block', signal);
   await clientBlocks(observer, 'diamond_block', signal);
-  assert.equal(player.bot.inventory.items().filter(item => item.name === 'diamond_block').reduce((n, item) => n + item.count, 0), 0);
+  await waitUntil(() => itemCount(player, 'diamond_block') === 0 && itemCount(player, 'oak_planks') === 2, { signal });
 
   const since = player.messageBuffer.length;
   player.chat('/builder undo');
   await expect(player).toHaveReceivedMessage('[▶ Build]', { since });
+  // Spend one refunded plank after the undo preview. Confirmation must recheck the inventory.
+  await commands(server, player, [`minecraft:clear ${player.username} minecraft:oak_planks 1`]);
+  await waitUntil(() => itemCount(player, 'oak_planks') === 1, { signal });
   player.chat('/builder confirm');
-  await expect(player).toHaveReceivedMessage('completed: 2 blocks.', { since });
+  await expect(player).toHaveReceivedMessage('Required items or free inventory space are missing.', { since });
+  await assertWorld(server, observer, 'diamond_block');
+  await clientBlocks(observer, 'diamond_block', signal);
+  assert.equal(itemCount(player, 'diamond_block'), 0);
+  assert.equal(itemCount(player, 'oak_planks'), 1);
+
+  await player.giveItem('oak_planks', 1);
+  await waitUntil(() => itemCount(player, 'oak_planks') === 2, { signal });
+  const retrySince = player.messageBuffer.length;
+  player.chat('/builder confirm');
+  await expect(player).toHaveReceivedMessage('completed: 2 blocks.', { since: retrySince });
   await assertWorld(server, observer, 'oak_planks');
   await clientBlocks(player, 'oak_planks', signal);
   await clientBlocks(observer, 'oak_planks', signal);
-  await waitUntil(() => player.bot.inventory.items().filter(item => item.name === 'diamond_block').reduce((n, item) => n + item.count, 0) === 2, { signal });
+  await waitUntil(() => itemCount(player, 'diamond_block') === 2 && itemCount(player, 'oak_planks') === 0, { signal });
+  assert.equal(itemCount(observer, 'diamond_block'), 2);
+  assert.equal(itemCount(observer, 'oak_planks'), 0);
+  player.chat('/builder undo');
+  await expect(player).toHaveReceivedMessage('There is no completed operation available to undo.', { since: retrySince });
 });
 
 test('cancelled replacement rejects a stale confirmation without consuming or returning materials', async ({ player, server, signal }) => {

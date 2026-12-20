@@ -28,9 +28,10 @@ jobs:
           java-version: "25"
       - name: Verify arc-core consumer architecture
         uses: alexey-va/arc-core/.github/actions/verify-consumer@7606a5039876f3f949657655e5364f41593aa8dd
+      - uses: alexey-va/arc-core/.github/actions/paper-tests@2613a0d44e2c3da0edb728d68b7e5e3794a5cf1f
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
       - name: Unit tests and production JAR
-        run: ./gradlew --no-daemon --build-cache test shadowJar
+        run: ./gradlew --init-script "$PAPER_TEST_INIT" --no-daemon --build-cache test shadowJar
       - name: Preserve unit test reports
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -56,8 +57,12 @@ jobs:
           jar tf "$jar_path" > build/production-jar.entries
           grep -Fx plugin.yml build/production-jar.entries
           grep -Fq 'kotlin/collections/CollectionsKt.class' build/production-jar.entries
-          ! grep -Eq '^(org/bukkit|io/papermc|com/sk89q|ru/arc/paper/api|ru/arc/paper/schematics|ru/arc/staffspells/api)/' build/production-jar.entries
-          ! grep -Eq '^ru/arc/paper/runtime/PaperNativeCleanupServiceProvider' build/production-jar.entries
+          if grep -E \
+            -e '^(org/bukkit|io/papermc|com/sk89q|ru/arc/paper/api|ru/arc/paper/schematics|ru/arc/staffspells/api|ru/ruscrafting/onboarding/api)/.*\.class$' \
+            -e '^ru/arc/paper/runtime/PaperNativeCleanupServiceProvider[^/]*\.class$' build/production-jar.entries; then
+            echo 'ArcBuilder embeds classes owned by the server or another plugin' >&2
+            exit 1
+          fi
           unzip -p "$jar_path" plugin.yml | grep -Fx 'name: ArcBuilder'
           printf 'path=%s\n' "$jar_path" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -77,9 +82,10 @@ jobs:
           java-version: "25"
       - name: Verify arc-core consumer architecture
         uses: alexey-va/arc-core/.github/actions/verify-consumer@7606a5039876f3f949657655e5364f41593aa8dd
+      - uses: alexey-va/arc-core/.github/actions/paper-tests@2613a0d44e2c3da0edb728d68b7e5e3794a5cf1f
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
       - name: MySQL migrations, contention, recovery, and anti-duplication
-        run: ./gradlew --no-daemon integrationTest
+        run: ./gradlew --init-script "$PAPER_TEST_INIT" --no-daemon integrationTest
       - name: Preserve MySQL integration test report
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -102,22 +108,11 @@ jobs:
           distribution: temurin
           java-version: "25"
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
-      - name: Download pinned ARC runtime
-        shell: bash
-        run: |
-          arc_jar="$RUNNER_TEMP/ARC-1.4.572.jar"
-          curl --fail --location --retry 3 \
-            --output "$arc_jar" \
-            https://repo.rus-crafting.ru/grocermc/ru/ruscrafting/ARC/1.4.572/ARC-1.4.572.jar
-          printf '%s  %s\n' 'ce0d1961f3ce96c07cd883c76a7e6fd34f85f60bf50d700e5851227cce5270f8' "$arc_jar" | sha256sum --check --status
+      - uses: alexey-va/arc-core/.github/actions/paper-e2e@9d700cfdd048af6d7301821454bd730b73ce4f90
       - name: Test ArcBuilder on real Paper
         shell: bash
         run: |
-          set -o pipefail
-          mkdir -p build
-          arc_jar="$RUNNER_TEMP/ARC-1.4.572.jar"
-          ./gradlew --no-daemon prepareE2eRuntimeArtifacts "-Pe2eArcJar=$arc_jar"
-          ./gradlew --no-daemon plugwrightTest "-Pe2eArcJar=$arc_jar" 2>&1 | tee build/plugwright-e2e.log
+          bash "$PAPER_E2E_RUN" build/plugwright plugwrightTest
           git diff --exit-code -- src/test/e2e/package-lock.json
       - name: Upload E2E results and Paper logs
         if: always()

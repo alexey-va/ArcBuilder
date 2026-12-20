@@ -194,7 +194,7 @@ private class CompiledAxisMetadataEncoder {
 
 /** Real PacketEvents mapping settings for metadata construction; no live connection. */
 private class AxisPacketEventsApi : PacketEventsAPI<Any>() {
-    private val server = ServerManager { ServerVersion.V_1_21_11 }
+    private val server = ServerManager { ServerVersion.V_26_3 }
     private val netty = NettyManagerImpl()
     override fun getServerManager() = server
     override fun getNettyManager() = netty

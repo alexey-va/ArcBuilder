@@ -67,7 +67,7 @@ dependencies {
     testImplementation("io.kotest:kotest-assertions-core:6.0.7")
     testImplementation("io.kotest:kotest-property:6.0.7")
     testImplementation("io.mockk:mockk:1.14.7")
-    testImplementation("com.github.retrooper:packetevents-spigot:2.12.1")
+    testImplementation("com.github.retrooper:packetevents-spigot:2.15.1")
     testImplementation(files("libs/zauctionhouse-api-4.0.1.2.jar"))
     testImplementation("fr.maxlego08.menu:zmenu-api:1.1.1.9")
     testImplementation("org.mockito.kotlin:mockito-kotlin:5.4.0")
@@ -76,7 +76,7 @@ dependencies {
     testImplementation("ru.ruscrafting.arc:arc-core-paper-api:2.7.100")
     testImplementation("ru.ruscrafting.arc:arc-onboarding-api:0.1.6")
     testImplementation("ru.ruscrafting.arc:arc-staff-spells-api:0.1.3")
-    testImplementation("com.sk89q.worldedit:worldedit-bukkit:7.3.18")
+    testImplementation("com.sk89q.worldedit:worldedit-bukkit:7.4.6")
     testImplementation("com.github.Slimefun:Slimefun4:4.10")
     testImplementation("com.github.MilkBowl:VaultAPI:1.7") {
         exclude(group = "org.bukkit", module = "bukkit")
@@ -153,22 +153,20 @@ tasks {
 }
 
 // E2E uses the same separate service provider and API owner as production.
-val e2eArcVersion = "1.4.572"
-val e2eArcSha256 = "ce0d1961f3ce96c07cd883c76a7e6fd34f85f60bf50d700e5851227cce5270f8"
-val e2eArcCoreVersion = "0.1.28"
-val e2eArcCoreSha256 = "fb136467b825648025322f9252cd203874ac7864dc769112932380015a57466a"
-val e2eArcJar = providers.gradleProperty("e2eArcJar").map { project.file(it) }
-val e2eArcCoreArtifact = configurations.detachedConfiguration(
-    dependencies.create("ru.ruscrafting:ArcCore:$e2eArcCoreVersion"),
-).apply { isTransitive = false }
-val e2eArcCoreJar = providers.gradleProperty("e2eArcCoreJar").map { project.file(it) }
-    .orElse(providers.provider { e2eArcCoreArtifact.singleFile })
+val e2eArcVersion = "1.4.654"
+val e2eArcSha256 = "d9b2e732244b835fd58bf60c8d77db92e9c20ce326c8c3b906ace47a4cb45a40"
+val e2eArcCoreVersion = "0.1.33"
+val e2eArcCoreSha256 = "d1498779d74425d7569772d890e737e5f1139813effca7ad1693aba7d3984657"
+val e2eArcJar = providers.gradleProperty("e2eArcJar").map { file(it) }
+    .orElse(rootProject.file("build/paper-e2e/ARC.jar"))
+val e2eArcCoreJar = providers.gradleProperty("e2eArcCoreJar").map { file(it) }
+    .orElse(rootProject.file("build/paper-e2e/ArcCore.jar"))
 val e2eRuntimeArtifacts = layout.buildDirectory.dir("e2e-runtime")
 
 val prepareE2eRuntimeArtifacts = tasks.register("prepareE2eRuntimeArtifacts") {
     description = "Verifies and stages ARC and the standalone ArcCore provider without starting Paper."
     group = "verification"
-    inputs.file(e2eArcJar).optional()
+    inputs.file(e2eArcJar)
     inputs.file(e2eArcCoreJar)
     inputs.property("arcVersion", e2eArcVersion)
     inputs.property("arcSha256", e2eArcSha256)
@@ -176,9 +174,7 @@ val prepareE2eRuntimeArtifacts = tasks.register("prepareE2eRuntimeArtifacts") {
     inputs.property("arcCoreSha256", e2eArcCoreSha256)
     outputs.dir(e2eRuntimeArtifacts)
     doLast {
-        val arc = requireNotNull(e2eArcJar.orNull) {
-            "Supply -Pe2eArcJar=/absolute/path/ARC-$e2eArcVersion.jar from the pinned published ARC artifact"
-        }
+        val arc = e2eArcJar.get()
         val core = e2eArcCoreJar.get()
         fun inspect(file: File, expectedName: String, expectedVersion: String): Set<String> {
             require(file.isFile) { "E2E plugin artifact is missing: $file" }
@@ -240,11 +236,11 @@ tasks.withType<me.drownek.plugwright.AbstractPlugwrightTask>().configureEach {
 }
 
 plugwright {
-    minecraftVersion.set("1.21.11")
+    minecraftVersion.set("26.3")
     downloadPlugins {
-        url("https://github.com/retrooper/packetevents/releases/download/v2.12.1/packetevents-spigot-2.12.1.jar")
-        url("https://cdn.modrinth.com/data/Vebnzrzj/versions/OrIs0S6b/LuckPerms-Bukkit-5.5.17.jar")
-        url("https://cdn.modrinth.com/data/1u6JkXh5/versions/p8T2aZ8U/worldedit-bukkit-7.4.2.jar")
+        url("https://github.com/MilkBowl/Vault/releases/download/1.7.3/Vault.jar")
+        url("https://cdn.modrinth.com/data/Vebnzrzj/versions/kDV5uNjT/LuckPerms-Bukkit-5.5.95.jar")
+        url("https://cdn.modrinth.com/data/1u6JkXh5/versions/YFnqiUlL/worldedit-bukkit-7.4.6.jar")
     }
     runDir.set(layout.buildDirectory.dir("plugwright"))
     testsDir.set(layout.projectDirectory.dir("src/test/e2e"))
@@ -253,6 +249,7 @@ plugwright {
     acceptEula.set(true)
     jvmArgs.set(listOf("-Xms512M", "-Xmx2G", "-XX:ActiveProcessorCount=2"))
     writeFiles {
+        file("plugins/PacketEvents.jar", rootProject.file("build/paper-e2e/PacketEvents.jar"))
         file("plugins/ARC.jar", e2eRuntimeArtifacts.get().file("ARC.jar").asFile)
         file("plugins/ArcCore.jar", e2eRuntimeArtifacts.get().file("ArcCore.jar").asFile)
         file("server.properties", projectDir.resolve("src/test/e2e/fixtures/server.properties"))
@@ -267,4 +264,8 @@ plugwright {
         file("plugins/ArcBuilder/modules/system-build-books.yml", projectDir.resolve("src/test/e2e/fixtures/system-build-books.yml"))
         file("plugins/ArcBuilder/schematics/e2e.schem", projectDir.resolve("src/test/e2e/fixtures/e2e.schem"))
     }
+}
+
+tasks.named<me.drownek.plugwright.PlugwrightTestTask>("plugwrightTest") {
+    serverJarPath.set(rootProject.file("build/paper-e2e/paper.jar").absolutePath)
 }

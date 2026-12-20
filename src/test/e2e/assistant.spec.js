@@ -46,7 +46,7 @@ async function assertBridge(server, player, signal, placed, remaining) {
 
 function useAir(player, sequence) {
   const { yaw, pitch } = player.bot.entity;
-  // Exact 1.21.11 use_item schema; Mineflayer stores look angles in radians.
+  // The use_item packet takes degrees. Mineflayer stores look angles in radians.
   player.bot._client.write('use_item', {
     hand: 0,
     sequence,
@@ -71,7 +71,6 @@ async function aimAtReadyTarget(player, target, signal, readyPrefix = 'Continue 
 }
 
 test('automatic assistant continues the aimed row through background and air clicks without mode commands', async ({ player, server, signal }) => {
-  assert.equal(player.bot.version, '1.21.11');
   await commands(server, player, [
     'minecraft:fill -2 64 -2 7 70 6 air',
     'minecraft:fill -2 64 2 7 64 6 stone',

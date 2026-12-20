@@ -22,6 +22,8 @@ test('selector moves its complete native frame without destroying or respawning 
   await player.bot.equip(player.bot.inventory.items().find(item => item.name === 'echo_shard'), 'hand');
 
   const blockDisplayType = player.bot.registry.entitiesByName.block_display.id;
+  const blockStateKey = player.bot.registry.entitiesByName.block_display.metadataKeys.indexOf('block_state');
+  assert.ok(blockStateKey >= 0);
   const whiteState = player.bot.registry.blocksByName.white_stained_glass.defaultState;
   assert.ok(Number.isInteger(blockDisplayType) && Number.isInteger(whiteState));
   const client = player.bot._client;
@@ -40,7 +42,7 @@ test('selector moves its complete native frame without destroying or respawning 
     events.push({ ms: performance.now() - started, event: 'spawn', id: packet.entityId });
   };
   const metadata = packet => {
-    if (packet.metadata.some(entry => entry.key === 23 && entry.value === whiteState)) whiteIds.add(packet.entityId);
+    if (packet.metadata.some(entry => entry.key === blockStateKey && entry.value === whiteState)) whiteIds.add(packet.entityId);
   };
   const teleport = packet => {
     if (!live.has(packet.entityId)) return;
