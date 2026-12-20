@@ -55,6 +55,8 @@ import org.bukkit.event.player.PlayerSwapHandItemsEvent
 import org.bukkit.inventory.ItemStack
 import org.bukkit.inventory.EquipmentSlot
 import org.bukkit.inventory.Inventory
+import org.bukkit.inventory.InventoryHolder
+import org.mockbukkit.mockbukkit.inventory.InventoryMock
 import org.bukkit.plugin.Plugin
 import ru.arc.paper.testing.MockBukkitTestRuntime
 import java.util.UUID
@@ -273,8 +275,7 @@ class BuilderOperationLocksPlatformEventTest : FunSpec({
         }
     }
 
-    // MockBukkit 4.116.3 does not implement Inventory.getHolder(false); keep native acceptance separate.
-    test("resource lease locks both double-chest holders and every inventory route until its exact project releases it").config(enabled = false) {
+    test("resource lease locks both double-chest holders and every inventory route until its exact project releases it") {
         MockBukkitTestRuntime.open().use { paper ->
             strictPlatformScenario {
                 val fixture = LockEventFixture.create(paper, "BuilderResourceLocks")
@@ -290,8 +291,12 @@ class BuilderOperationLocksPlatformEventTest : FunSpec({
                     io.mockk.every { rightHolder.block } returns right
                     io.mockk.every { holder.getLeftSide(false) } returns leftHolder
                     io.mockk.every { holder.getRightSide(false) } returns rightHolder
-                    val lockedInventory = Bukkit.createInventory(holder, 54)
-                    val freeInventory = Bukkit.createInventory(null, 9)
+                    // The legacy MockBukkit holder overload has no implementation.
+                    fun inventory(owner: InventoryHolder?, size: Int) = object : InventoryMock(owner, size, InventoryType.CHEST) {
+                        override fun getHolder(useSnapshot: Boolean) = getHolder()
+                    }
+                    val lockedInventory = inventory(holder, 54)
+                    val freeInventory = inventory(null, 9)
                     val lockedView = checkNotNull(fixture.outsider.openInventory(lockedInventory))
                     val freeView = checkNotNull(fixture.owner.openInventory(freeInventory))
                     val item = mockk<Item>(relaxed = true)

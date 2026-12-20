@@ -56,13 +56,17 @@ function useAir(player, sequence) {
 
 async function aimAtReadyTarget(player, target, signal, readyPrefix = 'Continue row') {
   const ChatMessage = chatMessage(player.bot.registry);
-  let actionBar = '';
-  const receive = packet => { actionBar = ChatMessage.fromNotch(packet.text).toString(); };
-  // Paper uses the dedicated action_bar packet, which Mineflayer's actionBar event does not handle.
+  // The client turns over several ticks. The same row can be offered for the
+  // west face mid-turn and the south face at rest. Ignore the in-flight HUD.
+  await player.bot.lookAt(target, false);
+  let readyFrames = 0;
+  const receive = packet => {
+    const text = ChatMessage.fromNotch(packet.text).toString();
+    readyFrames = text.startsWith(readyPrefix) ? readyFrames + 1 : 0;
+  };
   player.bot._client.on('action_bar', receive);
   try {
-    await player.bot.lookAt(target, false);
-    await waitUntil(() => actionBar.startsWith(readyPrefix), {
+    await waitUntil(() => readyFrames >= 2, {
       signal, timeout: 10000, message: 'Server did not publish the placement assistant ready action bar',
     });
   } finally {
@@ -118,9 +122,11 @@ test('automatic assistant continues the aimed row through background and air cli
   const ray = position(player, -Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
   const background = player.bot.world.raycast(player.bot.entity.position.offset(0, eyeHeight, 0), ray, 4.5);
   assert.deepEqual(background?.position, position(player, 3, 65, -2), 'The crouched eye ray must hit the background block');
+  assert.equal(background.face, 3, 'The crouched eye ray must hit the south face');
+  const cursor = background.intersect.minus(background.position);
   player.bot._client.write('block_place', {
-    hand: 0, location: position(player, 3, 65, -2), direction: 3,
-    cursorX: 0.5, cursorY: 0.5, cursorZ: 1,
+    hand: 0, location: background.position, direction: background.face,
+    cursorX: cursor.x, cursorY: cursor.y, cursorZ: cursor.z,
     insideBlock: false, worldBorderHit: false, sequence: ++sequence,
   });
   // A vanilla use-on fallback in the same packet burst must not place a second block.
