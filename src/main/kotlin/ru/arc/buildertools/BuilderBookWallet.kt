@@ -3,6 +3,8 @@ package ru.arc.buildertools
 import dev.unnm3d.rediseconomy.api.RedisEconomyAPI
 import dev.unnm3d.rediseconomy.transaction.AccountID
 import net.milkbowl.vault.economy.EconomyResponse
+import org.bukkit.Bukkit
+import org.bukkit.entity.Player
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 
@@ -11,6 +13,7 @@ internal data class BuilderBookMoneyEvidence(
     val providerCallAttempted: Boolean,
     val balanceAfterMinor: Long?,
     val failureCode: String? = null,
+    val playerName: String? = null,
 )
 
 internal data class BuilderBookProviderTransaction(
@@ -29,7 +32,13 @@ internal interface BuilderBookWallet {
 
     fun withdraw(playerId: UUID, amountMinor: Long, reason: String, expectedBalanceBeforeMinor: Long): BuilderBookMoneyEvidence
 
-    fun deposit(playerId: UUID, amountMinor: Long, reason: String, expectedBalanceBeforeMinor: Long): BuilderBookMoneyEvidence
+    fun deposit(
+        playerId: UUID,
+        amountMinor: Long,
+        reason: String,
+        expectedBalanceBeforeMinor: Long,
+        offlinePlayerName: String? = null,
+    ): BuilderBookMoneyEvidence
 
     fun findTransaction(
         playerId: UUID,
@@ -64,7 +73,10 @@ internal class RedisEconomyBuilderBookWallet(
         amountMinor: Long,
         reason: String,
         expectedBalanceBeforeMinor: Long,
-    ): BuilderBookMoneyEvidence = mutate(playerId, amountMinor, reason, expectedBalanceBeforeMinor, deposit = true)
+        offlinePlayerName: String?,
+    ): BuilderBookMoneyEvidence = mutate(
+        playerId, amountMinor, reason, expectedBalanceBeforeMinor, deposit = true, offlinePlayerName = offlinePlayerName,
+    )
 
     override fun findTransaction(
         playerId: UUID,
@@ -106,10 +118,13 @@ internal class RedisEconomyBuilderBookWallet(
         reason: String,
         expectedBalanceBeforeMinor: Long,
         deposit: Boolean,
+        offlinePlayerName: String? = null,
     ): BuilderBookMoneyEvidence {
         require(amountMinor > 0L) { "Builder-book money mutation must be positive" }
         require(REASON.matches(reason)) { "Invalid builder-book money mutation reason" }
-        val currency = apiProvider()?.defaultCurrency
+        val api = apiProvider()
+            ?: return BuilderBookMoneyEvidence(false, false, null, "provider_unavailable")
+        val currency = api.defaultCurrency
             ?: return BuilderBookMoneyEvidence(false, false, null, "provider_unavailable")
         val before = runCatching { BuilderMoney.balanceFromProvider(currency.getBalance(playerId)) }.getOrNull()
             ?: return BuilderBookMoneyEvidence(false, false, null, "provider_balance_unavailable")
@@ -119,11 +134,27 @@ internal class RedisEconomyBuilderBookWallet(
         if (currency.transactionTax != 0.0) {
             return BuilderBookMoneyEvidence(false, false, before, "provider_transaction_tax_nonzero")
         }
+        val onlineName = Bukkit.getPlayer(playerId)?.takeIf(Player::isOnline)?.name
+        val playerName = onlineName ?: offlinePlayerName
+        if (playerName.isNullOrBlank()) {
+            return BuilderBookMoneyEvidence(false, false, before, "provider_player_name_unavailable")
+        }
+        if (onlineName == null) {
+            // A saved name may have been reassigned while the payer was away.
+            val indexedOwner = api.getUUIDFromUsernameCache(playerName)
+            val cachedOwner = (Bukkit.getPlayerExact(playerName) ?: Bukkit.getOfflinePlayerIfCached(playerName))?.uniqueId
+            if (indexedOwner != null && indexedOwner != playerId || cachedOwner != null && cachedOwner != playerId) {
+                return BuilderBookMoneyEvidence(false, false, before, "provider_player_name_owner_mismatch")
+            }
+            if (indexedOwner == null) {
+                return BuilderBookMoneyEvidence(false, false, before, "provider_player_name_unavailable")
+            }
+        }
         val response: EconomyResponse = try {
             if (deposit) {
-                currency.depositPlayer(playerId, currency.currencyName, BuilderMoney.toProviderDouble(amountMinor), reason)
+                currency.depositPlayer(playerId, playerName, BuilderMoney.toProviderDouble(amountMinor), reason)
             } else {
-                currency.withdrawPlayer(playerId, currency.currencyName, BuilderMoney.toProviderDouble(amountMinor), reason)
+                currency.withdrawPlayer(playerId, playerName, BuilderMoney.toProviderDouble(amountMinor), reason)
             }
         } catch (_: Throwable) {
             return BuilderBookMoneyEvidence(
@@ -131,6 +162,7 @@ internal class RedisEconomyBuilderBookWallet(
                 providerCallAttempted = true,
                 balanceAfterMinor = runCatching { BuilderMoney.balanceFromProvider(currency.getBalance(playerId)) }.getOrNull(),
                 failureCode = "provider_threw",
+                playerName = playerName,
             )
         }
         val after = runCatching { BuilderMoney.balanceFromProvider(currency.getBalance(playerId)) }.getOrNull()
@@ -144,6 +176,7 @@ internal class RedisEconomyBuilderBookWallet(
                 after != expectedAfter -> "provider_balance_mismatch"
                 else -> null
             },
+            playerName = playerName,
         )
     }
 

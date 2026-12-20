@@ -9,7 +9,7 @@ plugins {
 }
 
 group = "ru.ruscrafting"
-version = "1.0.122"
+version = "1.0.123"
 description = "Survival-friendly builder tools for RusCrafting"
 
 val integrationTestSourceSet = sourceSets.create("integrationTest") {
@@ -78,6 +78,7 @@ dependencies {
     testImplementation("ru.ruscrafting.arc:arc-staff-spells-api:0.1.3")
     testImplementation("com.sk89q.worldedit:worldedit-bukkit:7.4.6")
     testImplementation("com.github.Slimefun:Slimefun4:4.10")
+    testImplementation("ru.ruscrafting.thirdparty:rediseconomy:4.5.12")
     testImplementation("com.github.MilkBowl:VaultAPI:1.7") {
         exclude(group = "org.bukkit", module = "bukkit")
     }

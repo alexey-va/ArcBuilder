@@ -20,6 +20,7 @@ import ru.arc.hooks.HookRegistry
 import ru.arc.onetime.OneTimeUseClaim
 import ru.arc.onetime.OneTimeUseClaimResult
 import ru.arc.onetime.OneTimeUseCommitResult
+import ru.arc.paper.player.PaperOfflinePlayerData
 import ru.arc.sql.SqlRuntime
 import ru.arc.text.LocalizedMiniMessage
 import ru.arc.observability.StructuredDebugLine
@@ -162,7 +163,8 @@ internal class BuilderBookLifecycle(
                 onManualReview = { mint ->
                     error(
                         "Builder-book mint requires manual review: " +
-                            "transaction=${mint.transactionId} player=${mint.playerId} status=${mint.status}",
+                            "transaction=${mint.transactionId} player=${mint.playerId} status=${mint.status} " +
+                            "evidence=${mint.evidence}",
                     )
                 },
             )
@@ -1144,6 +1146,7 @@ internal class BuilderBookLifecycle(
         val coordinator = mintCoordinator ?: return
         activeRegistry.openMints().whenComplete { mints, failure ->
             taskScope.runSync {
+                if (closed) return@runSync
                 if (failure != null || mints == null) {
                     registryFailed = true
                     registryReady = false
@@ -1153,24 +1156,60 @@ internal class BuilderBookLifecycle(
                     )
                     return@runSync
                 }
-                mints.forEach { mint ->
-                    coordinator.recover(mint) { result ->
-                        when (result) {
-                            is BuilderBookMintResult.Issued -> Bukkit.getPlayer(mint.playerId)
-                                ?.takeIf(Player::isOnline)
-                                ?.let(::recoverDeliveries)
-                            BuilderBookMintResult.PaymentRejected,
-                            BuilderBookMintResult.Refunded,
-                            -> releaseSource(sourceBookClaim(mint))
-                            BuilderBookMintResult.ManualReview -> Unit
-                            else -> warn(
-                                "Builder-book mint recovery incomplete: transaction={} status={} result={}",
-                                mint.transactionId,
-                                mint.status,
-                                result::class.simpleName,
-                            )
-                        }
-                    }
+                recoverMintsWithNames(coordinator, mints)
+            }
+        }
+    }
+
+    private fun recoverMintsWithNames(coordinator: BuilderBookMintCoordinator, mints: List<BuilderBookMint>) {
+        val refundCandidates = setOf(
+            BuilderBookMintStatus.WITHDRAWAL_STARTED,
+            BuilderBookMintStatus.FUNDS_WITHDRAWN,
+            BuilderBookMintStatus.REFUND_STARTED,
+        )
+        val names = mints.asSequence()
+            .filter { it.status in refundCandidates && it.blueprint.issuePriceMinor > 0L }
+            .map(BuilderBookMint::playerId)
+            .distinct()
+            .associateWith { Bukkit.getPlayer(it)?.takeIf(Player::isOnline)?.name }
+        val offlineIds = names.filterValues { it == null }.keys
+        if (offlineIds.isEmpty()) return recoverMints(coordinator, mints, names)
+        val offlineData = runCatching { PaperOfflinePlayerData.capture(Bukkit.getServer()) }.getOrElse { failure ->
+            warn("Builder-book recovery could not locate player data: type={}", BuilderToolsFailureType.of(failure))
+            return recoverMints(coordinator, mints, names)
+        }
+        onStorage({ offlineData.names(offlineIds) }) { saved, failure ->
+            if (closed) return@onStorage
+            if (failure != null) {
+                warn("Builder-book recovery name reads failed: type={}", BuilderToolsFailureType.of(failure))
+            } else if (saved != null && saved.failures.isNotEmpty()) {
+                warn("Builder-book recovery could not read {} requested player names", saved.failures.size)
+            }
+            recoverMints(coordinator, mints, names + saved?.names.orEmpty())
+        }
+    }
+
+    private fun recoverMints(
+        coordinator: BuilderBookMintCoordinator,
+        mints: List<BuilderBookMint>,
+        names: Map<UUID, String?>,
+    ) {
+        mints.forEach { mint ->
+            coordinator.recover(mint, names[mint.playerId]) { result ->
+                when (result) {
+                    is BuilderBookMintResult.Issued -> Bukkit.getPlayer(mint.playerId)
+                        ?.takeIf(Player::isOnline)
+                        ?.let(::recoverDeliveries)
+                    BuilderBookMintResult.PaymentRejected,
+                    BuilderBookMintResult.Refunded,
+                    -> releaseSource(sourceBookClaim(mint))
+                    BuilderBookMintResult.ManualReview -> Unit
+                    else -> warn(
+                        "Builder-book mint recovery incomplete: transaction={} status={} result={}",
+                        mint.transactionId,
+                        mint.status,
+                        result::class.simpleName,
+                    )
                 }
             }
         }
@@ -1502,7 +1541,7 @@ internal class BuilderBookLifecycle(
         check(player.inventory.addItem(replacement).isEmpty()) { "Owned build book did not fit after preflight" }
     }
 
-    private fun <T> writeAsync(action: () -> T, callback: (T?, Throwable?) -> Unit) {
+    private fun <T> onStorage(action: () -> T, callback: (T?, Throwable?) -> Unit) {
         if (closed) return
         try {
             storageExecutor.execute {

@@ -28,6 +28,7 @@ internal class BuilderBookMintCoordinator(
     private val onManualReview: (BuilderBookMint) -> Unit = {},
 ) {
     private val activePlayers = ConcurrentHashMap.newKeySet<UUID>()
+    private val pendingMintChecks = mutableSetOf<UUID>()
 
     fun mint(intent: BuilderBookMint, callback: (BuilderBookMintResult) -> Unit) {
         val checked = intent.validated()
@@ -35,13 +36,16 @@ internal class BuilderBookMintCoordinator(
         if (checked.blueprint.issuePriceMinor > 0L && !wallet.available) {
             return callback(BuilderBookMintResult.EconomyUnavailable)
         }
-        if (!activePlayers.add(checked.playerId)) return callback(BuilderBookMintResult.Busy)
-        registry.hasOpenMint(checked.playerId).whenComplete { open, openFailure ->
+        val playerId = checked.playerId
+        if (playerId in activePlayers || !pendingMintChecks.add(playerId)) return callback(BuilderBookMintResult.Busy)
+        registry.hasOpenMint(playerId).whenComplete { open, openFailure ->
             runSync {
+                pendingMintChecks.remove(playerId)
                 if (openFailure != null || open == null) {
-                    return@runSync finish(checked.playerId, callback, BuilderBookMintResult.RegistryUnavailable)
+                    return@runSync callback(BuilderBookMintResult.RegistryUnavailable)
                 }
-                if (open) return@runSync finish(checked.playerId, callback, BuilderBookMintResult.Busy)
+                // Restart recovery may claim this player while the admission check is outstanding.
+                if (open || !activePlayers.add(playerId)) return@runSync callback(BuilderBookMintResult.Busy)
                 registry.prepareMint(checked).whenComplete { prepared, prepareFailure ->
                     runSync prepare@{
                         if (prepareFailure != null || prepared != true) {
@@ -55,7 +59,11 @@ internal class BuilderBookMintCoordinator(
     }
 
     /** Reconciles one durable non-terminal mint after restart without blindly retrying money mutations. */
-    fun recover(record: BuilderBookMint, callback: (BuilderBookMintResult) -> Unit) {
+    fun recover(
+        record: BuilderBookMint,
+        offlinePlayerName: String? = null,
+        callback: (BuilderBookMintResult) -> Unit,
+    ) {
         val checked = record.validated()
         if (!activePlayers.add(checked.playerId)) return callback(BuilderBookMintResult.Busy)
         when (checked.status) {
@@ -65,12 +73,12 @@ internal class BuilderBookMintCoordinator(
                 callback,
                 BuilderBookMintResult.PaymentRejected,
             )
-            BuilderBookMintStatus.WITHDRAWAL_STARTED -> reconcileWithdrawal(checked, callback)
-            BuilderBookMintStatus.FUNDS_WITHDRAWN -> issue(checked, callback)
+            BuilderBookMintStatus.WITHDRAWAL_STARTED -> reconcileWithdrawal(checked, offlinePlayerName, callback)
+            BuilderBookMintStatus.FUNDS_WITHDRAWN -> issue(checked, callback, offlinePlayerName)
             BuilderBookMintStatus.ISSUED,
             BuilderBookMintStatus.COMPLETED,
             -> finish(checked.playerId, callback, BuilderBookMintResult.Issued(checked))
-            BuilderBookMintStatus.REFUND_STARTED -> reconcileRefund(checked, callback)
+            BuilderBookMintStatus.REFUND_STARTED -> reconcileRefund(checked, offlinePlayerName, callback)
             BuilderBookMintStatus.REFUNDED -> finish(checked.playerId, callback, BuilderBookMintResult.Refunded)
             BuilderBookMintStatus.CANCELLED -> finish(checked.playerId, callback, BuilderBookMintResult.PaymentRejected)
             BuilderBookMintStatus.MANUAL_REVIEW -> {
@@ -82,6 +90,7 @@ internal class BuilderBookMintCoordinator(
 
     fun clear() {
         activePlayers.clear()
+        pendingMintChecks.clear()
     }
 
     private fun beginWithdrawal(intent: BuilderBookMint, callback: (BuilderBookMintResult) -> Unit) {
@@ -175,13 +184,17 @@ internal class BuilderBookMintCoordinator(
                 if (transitionFailure != null || durable == null) {
                     quarantineUnknown(started, callback)
                 } else {
-                    issue(durable, callback)
+                    issue(durable, callback, evidence.playerName)
                 }
             }
         }
     }
 
-    private fun issue(withdrawn: BuilderBookMint, callback: (BuilderBookMintResult) -> Unit) {
+    private fun issue(
+        withdrawn: BuilderBookMint,
+        callback: (BuilderBookMintResult) -> Unit,
+        offlinePlayerName: String? = null,
+    ) {
         registry.issuePaidMint(withdrawn.transactionId, clock()).whenComplete { issued, issueFailure ->
             runSync {
                 if (issueFailure == null && issued != null) {
@@ -195,7 +208,8 @@ internal class BuilderBookMintCoordinator(
                                 BuilderBookMintStatus.ISSUED,
                                 BuilderBookMintStatus.COMPLETED,
                             ) -> finish(withdrawn.playerId, callback, BuilderBookMintResult.Issued(checkNotNull(current)))
-                            readFailure == null && current?.status == BuilderBookMintStatus.FUNDS_WITHDRAWN -> refund(current, callback)
+                            readFailure == null && current?.status == BuilderBookMintStatus.FUNDS_WITHDRAWN ->
+                                refund(current, offlinePlayerName, callback)
                             else -> {
                                 current?.let(onManualReview)
                                 finish(withdrawn.playerId, callback, BuilderBookMintResult.ManualReview)
@@ -207,7 +221,7 @@ internal class BuilderBookMintCoordinator(
         }
     }
 
-    private fun refund(record: BuilderBookMint, callback: (BuilderBookMintResult) -> Unit) {
+    private fun refund(record: BuilderBookMint, offlinePlayerName: String?, callback: (BuilderBookMintResult) -> Unit) {
         if (record.blueprint.issuePriceMinor == 0L) {
             refundWithoutPayment(record, callback)
             return
@@ -231,6 +245,7 @@ internal class BuilderBookMintCoordinator(
                     durable.blueprint.issuePriceMinor,
                     refundReason(durable.transactionId),
                     before,
+                    offlinePlayerName,
                 )
                 val expectedAfter = before + durable.blueprint.issuePriceMinor
                 if (evidence.balanceAfterMinor == expectedAfter) {
@@ -256,7 +271,11 @@ internal class BuilderBookMintCoordinator(
         }
     }
 
-    private fun reconcileWithdrawal(record: BuilderBookMint, callback: (BuilderBookMintResult) -> Unit) {
+    private fun reconcileWithdrawal(
+        record: BuilderBookMint,
+        offlinePlayerName: String?,
+        callback: (BuilderBookMintResult) -> Unit,
+    ) {
         val before = record.balanceBeforeMinor ?: return quarantine(record, "withdrawal_missing_before_balance", callback)
         val amount = record.blueprint.issuePriceMinor
         wallet.findTransaction(record.playerId, -amount, reason(record.transactionId), record.createdAtMillis)
@@ -295,7 +314,7 @@ internal class BuilderBookMintCoordinator(
                             if (transitionFailure != null || durable == null) {
                                 quarantine(record, "withdrawal_recovery_journal_failed", callback)
                             } else {
-                                issue(durable, callback)
+                                issue(durable, callback, offlinePlayerName)
                             }
                         }
                     }
@@ -303,7 +322,11 @@ internal class BuilderBookMintCoordinator(
             }
     }
 
-    private fun reconcileRefund(record: BuilderBookMint, callback: (BuilderBookMintResult) -> Unit) {
+    private fun reconcileRefund(
+        record: BuilderBookMint,
+        offlinePlayerName: String?,
+        callback: (BuilderBookMintResult) -> Unit,
+    ) {
         if (record.blueprint.issuePriceMinor == 0L) {
             completeRefundWithoutPayment(record, callback)
             return
@@ -344,7 +367,7 @@ internal class BuilderBookMintCoordinator(
                         quarantine(record, "refund_absent_balance_changed", callback)
                         return@runSync
                     }
-                    val evidence = wallet.deposit(record.playerId, amount, refundReason(record.transactionId), before)
+                    val evidence = wallet.deposit(record.playerId, amount, refundReason(record.transactionId), before, offlinePlayerName)
                     val expectedAfter = before + amount
                     if (evidence.balanceAfterMinor != expectedAfter) {
                         quarantine(record, evidence.failureCode ?: "ambiguous_refund_recovery", callback)
