@@ -704,6 +704,7 @@ internal class BuilderToolsRuntime(
                 messages = messages,
                 projectLookup = constructionProjects::get,
                 onInspect = { player, project -> openConstructionMenu(player, project, "construction_plaque") },
+                canReopen = constructionMenus::canReopen,
                 planningTasks = planningTasks,
             ).also { initializedConstructionSiteDisplays = it }
             bookPreviewPresentation = BuilderBookPreviewPresentation(

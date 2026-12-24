@@ -84,10 +84,7 @@ internal fun BuilderToolsConfig.constructionSiteDisplaySettings() = BuilderConst
 internal data class BuilderConstructionSiteDisplayModel(
     val worldId: UUID,
     val edges: List<BuilderDisplayEdge>,
-    val panelX: Double,
-    val panelY: Double,
-    val panelZ: Double,
-    val panelYaw: Float,
+    val panels: Map<BuilderConstructionSitePanelFace, BuilderSitePanelPlacement>,
 )
 
 internal data class BuilderSitePanelPlacement(
@@ -107,26 +104,33 @@ internal object BuilderConstructionSiteDisplayLayout {
         require(positions.isNotEmpty())
         val worldId = positions.first().worldId
         require(positions.all { it.worldId == worldId })
-        val face = project.sitePanelFace ?: settings.panelFace
-        val panel = panelPlacement(
-            project.siteAnchor?.let(::listOf) ?: positions, face, settings.panelHeightOffset, settings.panelFrontOffset,
-            occupiedPositions = project.steps.asSequence().mapNotNull { step ->
-                when (step.change.afterBlockData) {
-                    "minecraft:air", "minecraft:cave_air", "minecraft:void_air",
-                    "minecraft:barrier", "minecraft:structure_void" -> null
-                    else -> step.change.position
-                }
-            }.asIterable(),
-            panelWidth = BuilderWorldPlaque.visualWidth(settings.panelLineWidth),
-            panelHeight = panelHeight,
-        )
+        val y = (project.siteAnchor?.y ?: positions.minOf { it.y }) + settings.panelHeightOffset
+        val occupied = project.steps.mapNotNull { step ->
+            when (step.change.afterBlockData) {
+                "minecraft:air", "minecraft:cave_air", "minecraft:void_air",
+                "minecraft:barrier", "minecraft:structure_void" -> null
+                else -> step.change.position
+            }
+        }
+        // Center all four signs on the actual walls, ignoring empty margins, paths and high roofs.
+        val band = occupied.filter { block ->
+            block.y + 1.0 > y - BuilderWorldPlaque.VERTICAL_PADDING &&
+                block.y < y + panelHeight + BuilderWorldPlaque.VERTICAL_PADDING + BuilderWorldPlaque.MAX_UPWARD_SHIFT
+        }
+        val walls = bounds(band.ifEmpty { occupied.ifEmpty { positions } })
+        // On tiny builds the perpendicular labels would cross through one another.
+        val radius = max(settings.panelInteractionWidth.toDouble(), BuilderWorldPlaque.visualWidth(settings.panelLineWidth)) / 2 +
+            BuilderWorldPlaque.MAX_SIDE_SHIFT
+        val shortfall = radius - max(walls.maxX - walls.minX, walls.maxZ - walls.minZ) / 2
+        val gap = max(settings.panelFrontOffset, shortfall + BuilderWorldPlaque.HIT_PADDING)
+        val panels = BuilderConstructionSitePanelFace.entries.associateWith { face ->
+            val (x, z) = panelCenter(walls, face, gap)
+            BuilderSitePanelPlacement(x, y, z, face.yaw)
+        }
         return BuilderConstructionSiteDisplayModel(
             worldId = worldId,
             edges = BuilderDisplayGeometry.bounds(positions, settings.outlineThickness),
-            panelX = panel.x,
-            panelY = panel.y,
-            panelZ = panel.z,
-            panelYaw = panel.yaw,
+            panels = panels,
         )
     }
 
@@ -226,6 +230,7 @@ internal class BuilderConstructionSiteDisplayManager(
     private val messages: LocalizedMiniMessage,
     private val projectLookup: (UUID) -> BuilderConstructionProjectRecord?,
     private val onInspect: (Player, BuilderConstructionProjectRecord) -> Unit,
+    private val canReopen: (Player, UUID) -> Boolean = { _, _ -> false },
     private val displays: PaperPacketDisplays = PaperPacketDisplays(plugin, "construction-sites"),
     private val space: PaperSpatialSpace = PaperSpatialSpace(),
     private val planningTasks: BuilderPlanningTasks,
@@ -238,9 +243,15 @@ internal class BuilderConstructionSiteDisplayManager(
         var project: BuilderConstructionProjectRecord,
         var model: BuilderConstructionSiteDisplayModel,
         val outline: PacketDisplayScene<Int>,
-        val plaque: BuilderWorldPlaque?,
+        val plaques: Map<BuilderConstructionSitePanelFace, BuilderWorldPlaque>,
         var context: SitePanelContext = SitePanelContext(),
     )
+
+    private fun panelKey(projectId: UUID, face: BuilderConstructionSitePanelFace) =
+        SpatialSceneKey("$projectId:${face.name}")
+
+    private val SpatialSceneKey.projectId get() = UUID.fromString(value.substringBefore(':'))
+    private val SpatialSceneKey.face get() = BuilderConstructionSitePanelFace.valueOf(value.substringAfter(':'))
 
     private val projectKey = NamespacedKey(plugin, "construction_site_project")
     private val scenes = mutableMapOf<UUID, Scene>()
@@ -259,36 +270,46 @@ internal class BuilderConstructionSiteDisplayManager(
 
     fun updatePlaqueAppearance(next: BuilderPlaqueAppearance): Int {
         panelAppearance = next
-        return scenes.values.count { scene -> scene.plaque?.let { it.updateAppearance(next); true } ?: false }
+        return scenes.values.count { scene ->
+            scene.plaques.values.forEach { it.updateAppearance(next) }
+            scene.plaques.isNotEmpty()
+        }
     }
     private val controls = PaperSpatialControls(plugin, displays, object : SpatialControlController<SitePanelContext, Unit>() {
         override fun current(player: Player, scene: SpatialSceneKey): SpatialControlFrame<SitePanelContext, Unit>? {
-            val projectId = UUID.fromString(scene.value)
+            val projectId = scene.projectId
             val shown = scenes[projectId] ?: return null
             val project = projectLookup(projectId)?.takeUnless(BuilderConstructionProjectRecord::terminal)
             if (project == null) { remove(projectId); return null }
             if (closed || !sameSource(shown.project, project)) return null
-            return shown.plaque?.controls(shown.context)
+            return shown.plaques[scene.face]?.controls(shown.context)
         }
 
         override fun activate(player: Player, scene: SpatialSceneKey, context: SitePanelContext, action: Unit) {
             val fresh = current(player, scene) ?: return
             if (fresh.context !== context) return
-            val project = projectLookup(UUID.fromString(scene.value))?.takeUnless(BuilderConstructionProjectRecord::terminal) ?: return
+            val project = projectLookup(scene.projectId)?.takeUnless(BuilderConstructionProjectRecord::terminal) ?: return
             onInspect(player, project)
         }
 
         override fun inputFailed(player: Player, scene: SpatialSceneKey, context: SitePanelContext, failure: Exception) {
-            val projectId = UUID.fromString(scene.value)
+            val projectId = scene.projectId
             if (scenes[projectId]?.context === context) remove(projectId)
         }
 
         override fun inputObserved(player: Player, scene: SpatialSceneKey, context: SitePanelContext,
             action: Unit?, accepted: Boolean, reason: SpatialInputReason) {
-            val shown = scenes[UUID.fromString(scene.value)] ?: return
+            val shown = scenes[scene.projectId] ?: return
+            // Core already checked the live target, reach, visibility and main hand before deduplication.
+            // Closing this project's menu separates two gestures even inside the 250 ms window.
+            if (reason == SpatialInputReason.DUPLICATE && canReopen(player, scene.projectId)) {
+                activate(player, scene, context, Unit)
+                return
+            }
             val world = Bukkit.getWorld(shown.model.worldId) ?: return
+            val panel = shown.model.panels.getValue(scene.face)
             actionDiagnostics.spatialInput(player, "construction_plaque", scene.value,
-                Location(world, shown.model.panelX, shown.model.panelY, shown.model.panelZ),
+                Location(world, panel.x, panel.y, panel.z),
                 accepted, reason.name.lowercase(), operationId = shown.project.projectId)
         }
     })
@@ -358,9 +379,9 @@ internal class BuilderConstructionSiteDisplayManager(
         pendingModels.remove(projectId)
         scenes.remove(projectId)?.let { scene ->
             try {
-                controls.clear(SpatialSceneKey(projectId.toString()))
+                scene.plaques.keys.forEach { face -> controls.clear(panelKey(projectId, face)) }
             } finally {
-                try { scene.plaque?.close() } finally { scene.outline.close() }
+                try { scene.plaques.values.forEach { it.close() } } finally { scene.outline.close() }
             }
         }
     }
@@ -390,14 +411,16 @@ internal class BuilderConstructionSiteDisplayManager(
             project,
             model,
             PacketDisplayScene(displays),
-            if (settings.panelEnabled) BuilderWorldPlaque(displays, space, BuilderWorldPlaqueStyle(
-                settings.panelInteractionWidth, settings.panelInteractionHeight, settings.panelLineWidth,
-                settings.panelBackgroundColor, settings.glowColor, settings.viewRange,
-                panelAppearance,
-            ), audience) else null,
+            if (settings.panelEnabled) model.panels.mapValues {
+                BuilderWorldPlaque(displays, space, BuilderWorldPlaqueStyle(
+                    settings.panelInteractionWidth, settings.panelInteractionHeight, settings.panelLineWidth,
+                    settings.panelBackgroundColor, settings.glowColor, settings.viewRange,
+                    panelAppearance,
+                ), audience)
+            } else emptyMap(),
         ).also { created ->
             scenes[project.projectId] = created
-            created.plaque?.let { plaque ->
+            created.plaques.forEach { (face, plaque) ->
                 plaque.refreshWith {
                     if (scenes[project.projectId] === created && !closed) {
                         runCatching {
@@ -405,7 +428,7 @@ internal class BuilderConstructionSiteDisplayManager(
                             if (current == null) remove(project.projectId)
                             else if (sameSource(created.project, current)) {
                                 plaque.refresh()
-                                controls.apply(SpatialSceneKey(project.projectId.toString()), plaque.controls(created.context))
+                                controls.apply(panelKey(project.projectId, face), plaque.controls(created.context))
                             }
                         }.onFailure { failure ->
                             remove(project.projectId)
@@ -432,9 +455,12 @@ internal class BuilderConstructionSiteDisplayManager(
                 audience,
             ))
         }
-        scene.plaque?.let { plaque ->
-            plaque.update(Location(world, model.panelX, model.panelY, model.panelZ, model.panelYaw, 0f), panelText(project))
-            controls.apply(SpatialSceneKey(project.projectId.toString()), plaque.controls(scene.context))
+        if (scene.plaques.isEmpty()) return
+        val text = panelText(project)
+        scene.plaques.forEach { (face, plaque) ->
+            val panel = model.panels.getValue(face)
+            plaque.update(Location(world, panel.x, panel.y, panel.z, panel.yaw, 0f), text)
+            controls.apply(panelKey(project.projectId, face), plaque.controls(scene.context))
         }
     }
 
@@ -461,7 +487,7 @@ internal class BuilderConstructionSiteDisplayManager(
 
     private fun BuilderConstructionSiteDisplayModel.touches(chunkX: Int, chunkZ: Int): Boolean =
         edges.any { edge -> edge.x.chunkCoordinate() == chunkX && edge.z.chunkCoordinate() == chunkZ } ||
-            (panelX.chunkCoordinate() == chunkX && panelZ.chunkCoordinate() == chunkZ)
+            panels.values.any { it.x.chunkCoordinate() == chunkX && it.z.chunkCoordinate() == chunkZ }
 
     private fun Double.chunkCoordinate(): Int = floor(this).toInt() shr 4
 

@@ -14,6 +14,10 @@ import org.bukkit.World
 import org.bukkit.entity.BlockDisplay
 import org.bukkit.entity.Entity
 import org.bukkit.entity.Interaction
+import org.bukkit.entity.Player
+import org.bukkit.attribute.Attribute
+import org.bukkit.event.player.PlayerInteractEntityEvent
+import org.bukkit.inventory.EquipmentSlot
 import org.bukkit.entity.TextDisplay
 import org.bukkit.event.world.ChunkLoadEvent
 import org.bukkit.inventory.ItemStack
@@ -99,6 +103,8 @@ class BuilderConstructionSiteDisplayManagerMockBukkitTest : FunSpec({
                 ).validated()
                 val spawned = mutableListOf<Entity>()
                 val valid = IdentityHashMap<Entity, Boolean>()
+                var inspections = 0
+                var menuClosed = false
                 val world = displayWorld(worldId, spawned, valid)
                 val packetVisuals = mutableListOf<PacketDisplay>()
                 val displays = mockk<PaperPacketDisplays>(relaxed = true)
@@ -127,7 +133,12 @@ class BuilderConstructionSiteDisplayManagerMockBukkitTest : FunSpec({
                         settings = siteDisplaySettings(),
                         messages = config.messages(),
                         projectLookup = { id -> project.takeIf { it.projectId == id } },
-                        onInspect = { _, _ -> },
+                        onInspect = { _, current ->
+                            current.projectId shouldBe project.projectId
+                            inspections++
+                            menuClosed = false
+                        },
+                        canReopen = { _, id -> menuClosed && id == project.projectId },
                         displays = displays,
                         space = unblockedPlaqueSpace(),
                         planningTasks = tasks,
@@ -140,49 +151,86 @@ class BuilderConstructionSiteDisplayManagerMockBukkitTest : FunSpec({
                         tasks.workerRuns shouldBe 1
                         tasks.tick()
                         spawned.size shouldBe 0
-                        packetVisuals.size shouldBe 14
+                        packetVisuals.size shouldBe 20
                         packetVisuals.filterIsInstance<PacketTextDisplay>().forEach { display ->
                             io.mockk.verify(exactly = 1) { display.displayWidth = 3f }
                             io.mockk.verify(exactly = 1) { display.displayHeight = 1.5f }
                         }
                         steps.reads = 0
                         manager.upsert(project.copy(updatedAtMillis = project.updatedAtMillis + 1))
-                        packetVisuals.size shouldBe 14
+                        packetVisuals.size shouldBe 20
                         steps.reads shouldBe 0
 
                         every { world.isChunkLoaded(any<Int>(), any<Int>()) } returns true
                         paper.callEvent(ChunkLoadEvent(chunk, false))
                         manager.queueMockedControlCapture(tasks)
                         tasks.tick()
-                        spawned.size shouldBe 4
+                        spawned.size shouldBe 16
                         spawned.forEach { interaction ->
                             (interaction is Interaction) shouldBe true
                             (interaction as Interaction).interactionWidth shouldBe 2.35f
                             (interaction.interactionHeight > 1.5f) shouldBe true
                         }
+                        val viewer = mockk<Player>(relaxed = true)
+                        every { viewer.uniqueId } returns UUID.randomUUID()
+                        every { viewer.name } returns "SiteVisitor"
+                        every { viewer.isOnline } returns true
+                        every { viewer.isDead } returns false
+                        every { viewer.world } returns world
+                        every { viewer.isChunkSent(any<Long>()) } returns true
+                        every { viewer.getAttribute(Attribute.ENTITY_INTERACTION_RANGE) } returns null
+                        every { world.rayTraceBlocks(any(), any(), any(), any(), any(), any()) } returns null
+                        every { world.getBlockAt(any<Int>(), any<Int>(), any<Int>()).collisionShape.boundingBoxes } returns emptyList()
+                        val sides = spawned.groupBy { it.location.yaw }
+                        sides.keys shouldBe setOf(0f, 90f, 180f, 270f)
+                        for (side in sides.values) {
+                            val target = side.first() as Interaction
+                            val eye = target.location.clone().add(0.0, .75, 0.0)
+                            eye.add(eye.direction.multiply(2.0))
+                            eye.yaw += 180f
+                            every { viewer.eyeLocation } answers { eye.clone() }
+                            fun click(hand: EquipmentSlot = EquipmentSlot.HAND) {
+                                val event = PlayerInteractEntityEvent(viewer, target, hand)
+                                paper.callEvent(event)
+                                if (hand == EquipmentSlot.HAND) event.isCancelled shouldBe true
+                            }
+                            val before = inspections
+                            click()
+                            inspections shouldBe before + 1
+                            click()
+                            inspections shouldBe before + 1
+                            click(EquipmentSlot.OFF_HAND)
+                            inspections shouldBe before + 1
+                            menuClosed = true
+                            click(EquipmentSlot.OFF_HAND)
+                            inspections shouldBe before + 1
+                            click()
+                            inspections shouldBe before + 2
+                        }
+                        inspections shouldBe 8
                         valid.replaceAll { _, _ -> false }
                         paper.callEvent(ChunkLoadEvent(chunk, false))
                         manager.queueMockedControlCapture(tasks)
                         tasks.tick()
-                        spawned.size shouldBe 8
-                        packetVisuals.size shouldBe 14
+                        spawned.size shouldBe 32
+                        packetVisuals.size shouldBe 20
                         steps.reads = 0
                         manager.upsert(project.copy(updatedAtMillis = project.updatedAtMillis + 2))
-                        spawned.size shouldBe 8
+                        spawned.size shouldBe 32
                         steps.reads shouldBe 0
                         project = project.copy(siteAnchor = BuilderBlockPos(worldId, 5, 64, 5))
                         manager.upsert(project)
                         project = project.copy(siteAnchor = BuilderBlockPos(worldId, 6, 64, 6))
                         manager.upsert(project)
-                        spawned.size shouldBe 8
+                        spawned.size shouldBe 32
                         tasks.runComputations()
                         tasks.tick()
                         manager.queueMockedControlCapture(tasks)
                         tasks.tick()
-                        spawned.size shouldBe 12
-                        packetVisuals.size shouldBe 14
-                        spawned.takeLast(4).map { it.location.x }.average() shouldBe 6.5
-                        spawned.subList(4, 8).forEach { old -> io.mockk.verify(exactly = 1) { old.remove() } }
+                        spawned.size shouldBe 48
+                        packetVisuals.size shouldBe 20
+                        spawned.takeLast(16).map { it.location.yaw }.toSet() shouldBe setOf(0f, 90f, 180f, 270f)
+                        spawned.subList(16, 32).forEach { old -> io.mockk.verify(exactly = 1) { old.remove() } }
                         io.mockk.verify(exactly = 0) { world.getChunkAt(any<Int>(), any<Int>()) }
 
                         project = project.copy(siteAnchor = BuilderBlockPos(worldId, 7, 64, 7))
@@ -190,15 +238,15 @@ class BuilderConstructionSiteDisplayManagerMockBukkitTest : FunSpec({
                         manager.remove(project.projectId)
                         tasks.runComputations()
                         tasks.tick()
-                        spawned.size shouldBe 12
-                        packetVisuals.size shouldBe 14
+                        spawned.size shouldBe 48
+                        packetVisuals.size shouldBe 20
                         project = project.copy(siteAnchor = BuilderBlockPos(worldId, 8, 64, 8))
                         manager.upsert(project)
                         manager.close()
                         tasks.runComputations()
                         tasks.tick()
-                        spawned.size shouldBe 12
-                        packetVisuals.size shouldBe 14
+                        spawned.size shouldBe 48
+                        packetVisuals.size shouldBe 20
                     }
                 } finally {
                     unmockkStatic(Bukkit::class)

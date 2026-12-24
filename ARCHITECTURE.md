@@ -577,11 +577,10 @@ transactions (input preparation/debit, world application, and output delivery)
 remain eligible on every heartbeat; they do not receive the X-step batching or
 the Y-tick delay.
 
-At confirmation, the project durably records the vertical construction face
-whose center is nearest to the player. The global site display recreates its
-fixed text panel outside that face after restart, with a face-specific yaw;
-`construction.site.panel.face` is only the fallback for legacy records that do
-not contain this presentation field.
+The construction site presents a fixed, outward-facing menu plaque on each of
+the four vertical sides. Each has an independent input scene and clearance check.
+All four resolve the same current project, including after restart. Persisted
+sitePanelFace values remain readable for existing projects.
 
 Every book debit, step debit, and recovered-block delivery uses a durable
 write-ahead receipt containing the exact source identity plus before/after
@@ -898,16 +897,12 @@ steps and metadata repair are idempotent; unexpected world drift stops for
 recovery. A metadata-only repair follows the existing ordinary construction
 rule. Instant runs do not expose a misleading pause action.
 
-Construction and book-preview control panels sit beside the effective book
-origin, on the side nearest the player, at the configured height above that
-anchor. The outward coordinate clears actual occupied blocks in the full plaque's
-horizontal and vertical band plus the configured front gap. Low paths, high roofs,
-side wings outside that band and empty schematic margins do not displace it.
-Height and the coordinate along that face remain tied to the origin;
-the overlap check includes Core's bounded sideways and upward escape. New projects persist
-`siteAnchor` together with `sitePanelFace`; those values and construction positions
-are unchanged. Legacy projects lacking an anchor retain bounds-based placement.
-The area outline still encloses the full plan.
+Book previews retain their placement geometry. Construction uses the book
+anchor for height and centers a plaque on each side of the occupied bounds at
+that height, including the bounded upward escape. On small plans, the outward
+gap grows enough to keep adjacent signs from crossing. The outline still encloses
+the full plan. A close event permits a fresh right-click on the same project even
+inside the native duplicate window. Paired packets without a close stay suppressed.
 
 ## System-book house selector
 

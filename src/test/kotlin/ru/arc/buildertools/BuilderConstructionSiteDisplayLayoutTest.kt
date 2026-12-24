@@ -44,26 +44,17 @@ class BuilderConstructionSiteDisplayLayoutTest : StringSpec({
             plan = project.plan.copy(changes = clearing.map { it.change }), steps = clearing,
             siteAnchor = BuilderBlockPos(worldId, 0, 44, 0),
         ), settings, 1.5)
-        clearedModel.panelZ shouldBe (1.75 plusOrMinus .00001)
+        clearedModel.panels.keys shouldBe BuilderConstructionSitePanelFace.entries.toSet()
         clearedModel.edges shouldBe model.edges
         val anchored = project.copy(siteAnchor = BuilderBlockPos(worldId, 100, 64, 200))
         val restored = com.google.gson.Gson().fromJson(com.google.gson.Gson().toJson(anchored), BuilderConstructionProjectRecord::class.java).validated()
         restored.siteAnchor shouldBe anchored.siteAnchor
-        val front = BuilderConstructionSiteDisplayLayout.nearestFace(restored, 100.5, 205.0)
-        front shouldBe BuilderConstructionSitePanelFace.MAX_Z
-        val byOrigin = BuilderConstructionSiteDisplayLayout.create(restored.copy(sitePanelFace = front), settings)
-        byOrigin.edges shouldBe model.edges
-        byOrigin.panelX shouldBe (100.5 plusOrMinus .00001)
-        byOrigin.panelY shouldBe (66.5 plusOrMinus .00001)
-        byOrigin.panelZ shouldBe (201.75 plusOrMinus .00001)
+        val anchoredModel = BuilderConstructionSiteDisplayLayout.create(restored, settings)
+        anchoredModel.panels.values.map { it.y }.distinct() shouldBe listOf(66.5)
         for (face in BuilderConstructionSitePanelFace.entries) {
             val placed = BuilderConstructionSiteDisplayLayout.create(restored.copy(sitePanelFace = face), settings)
-            kotlin.math.abs(placed.panelX - 100.5).let { require(it <= 1.25) }
-            kotlin.math.abs(placed.panelZ - 200.5).let { require(it <= 1.25) }
-            placed.panelY shouldBe (66.5 plusOrMinus .00001)
-            placed.panelYaw shouldBe face.yaw
+            placed.panels shouldBe anchoredModel.panels
         }
-
 
         model.worldId shouldBe worldId
         model.edges shouldHaveSize 12
@@ -79,35 +70,23 @@ class BuilderConstructionSiteDisplayLayoutTest : StringSpec({
         model.edges.maxOf { it.y + it.scaleY } shouldBe (52.04 plusOrMinus .00001)
         model.edges.minOf { it.z } shouldBe (-2.04 plusOrMinus .00001)
         model.edges.maxOf { it.z + it.scaleZ } shouldBe (9.04 plusOrMinus .00001)
-        model.panelX shouldBe (1.0 plusOrMinus .00001)
-        model.panelY shouldBe (46.5 plusOrMinus .00001)
-        model.panelZ shouldBe (9.75 plusOrMinus .00001)
-        model.panelYaw shouldBe 0f
+        // A finite text band excludes the low corner and the high roof. Even a narrow
+        // footprint must keep the four labels clear of one another.
+        val narrow = BuilderConstructionSiteDisplayLayout.create(project, settings, 1.5)
+        val halfWidth = BuilderWorldPlaque.visualWidth(settings.panelLineWidth) / 2
+        val left = narrow.panels.getValue(BuilderConstructionSitePanelFace.MIN_X)
+        val front = narrow.panels.getValue(BuilderConstructionSitePanelFace.MAX_Z)
+        (front.z - left.z > halfWidth && front.x - left.x > halfWidth) shouldBe true
 
-        BuilderConstructionSiteDisplayLayout.create(
-            project,
-            settings.copy(panelFace = BuilderConstructionSitePanelFace.MIN_Z),
-        ).also { minZ ->
-            minZ.panelX shouldBe (1.0 plusOrMinus .00001)
-            minZ.panelZ shouldBe (-2.75 plusOrMinus .00001)
-            minZ.panelYaw shouldBe 180f
-        }
-        BuilderConstructionSiteDisplayLayout.create(
-            project.copy(sitePanelFace = BuilderConstructionSitePanelFace.MIN_X),
-            settings,
-        ).also { minX ->
-            minX.panelX shouldBe (-3.75 plusOrMinus .00001)
-            minX.panelZ shouldBe (3.5 plusOrMinus .00001)
-            minX.panelYaw shouldBe 90f
-        }
-        BuilderConstructionSiteDisplayLayout.create(
-            project.copy(sitePanelFace = BuilderConstructionSitePanelFace.MAX_X),
-            settings,
-        ).also { maxX ->
-            maxX.panelX shouldBe (5.75 plusOrMinus .00001)
-            maxX.panelZ shouldBe (3.5 plusOrMinus .00001)
-            maxX.panelYaw shouldBe 270f
-        }
+        val full = BuilderConstructionSiteDisplayLayout.create(
+            project.copy(siteAnchor = BuilderBlockPos(worldId, 0, 40, 0)), settings.copy(panelLineWidth = 80), 12.0,
+        )
+        full.panels shouldBe mapOf(
+            BuilderConstructionSitePanelFace.MIN_X to BuilderSitePanelPlacement(-3.75, 42.5, 3.5, 90f),
+            BuilderConstructionSitePanelFace.MAX_X to BuilderSitePanelPlacement(5.75, 42.5, 3.5, 270f),
+            BuilderConstructionSitePanelFace.MIN_Z to BuilderSitePanelPlacement(1.0, 42.5, -2.75, 180f),
+            BuilderConstructionSitePanelFace.MAX_Z to BuilderSitePanelPlacement(1.0, 42.5, 9.75, 0f),
+        )
     }
 
     "construction panel chooses the face whose center is nearest to the player" {

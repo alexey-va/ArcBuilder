@@ -13,7 +13,6 @@ import org.bukkit.event.inventory.InventoryCloseEvent
 import org.bukkit.event.inventory.InventoryOpenEvent
 import org.bukkit.event.player.PlayerChangedWorldEvent
 import org.bukkit.event.player.PlayerQuitEvent
-import org.bukkit.inventory.Inventory
 import org.bukkit.plugin.java.JavaPlugin
 import ru.arc.autobuild.BuildBookItems
 import ru.arc.core.BukkitTaskScheduler
@@ -125,6 +124,7 @@ internal class BuilderConstructionMenuManager(
         ),
     )
     private val viewers = mutableMapOf<UUID, UUID>()
+    private val lastClosed = mutableMapOf<UUID, UUID>()
     private val cancelConfirmations = mutableMapOf<UUID, UUID>()
     private val resourceIndexes = mutableMapOf<UUID, ResourceCalculation>()
     private val pendingOpens = mutableMapOf<UUID, PendingOpen>()
@@ -140,14 +140,15 @@ internal class BuilderConstructionMenuManager(
     fun open(player: Player, project: BuilderConstructionProjectRecord) {
         if (closed || project.terminal) return
         val current = projectLookup(project.projectId)?.takeUnless(BuilderConstructionProjectRecord::terminal) ?: return
-        cancelConfirmations.remove(player.uniqueId)
         val playerId = player.uniqueId
-        val inventory: Inventory? = player.openInventory.topInventory
+        if (viewers[playerId] == current.projectId && menus.session(player)?.menuId == MENU_ID) return
+        cancelConfirmations.remove(player.uniqueId)
+        // Open/close events invalidate the request even if Paper wraps the same inventory again.
+        lastClosed.remove(playerId)
         val worldId = player.world.uid
         lateinit var request: PendingOpen
         request = PendingOpen(current.projectId) {
             if (!closed && player.isOnline && player.world.uid == worldId && pendingOpens[playerId] === request &&
-                player.openInventory.topInventory === inventory &&
                 projectLookup(current.projectId)?.takeUnless(BuilderConstructionProjectRecord::terminal)?.steps === current.steps
             ) {
                 pendingOpens.remove(playerId)
@@ -168,21 +169,29 @@ internal class BuilderConstructionMenuManager(
     fun onQuit(event: PlayerQuitEvent) {
         pendingOpens.remove(event.player.uniqueId)
         viewers.remove(event.player.uniqueId)
+        lastClosed.remove(event.player.uniqueId)
         cancelConfirmations.remove(event.player.uniqueId)
     }
 
     @EventHandler
     fun onInventoryOpen(event: InventoryOpenEvent) {
+        lastClosed.remove(event.player.uniqueId)
         pendingOpens.remove(event.player.uniqueId)
     }
 
     @EventHandler
     fun onInventoryClose(event: InventoryCloseEvent) {
-        pendingOpens.remove(event.player.uniqueId)
+        val playerId = event.player.uniqueId
+        pendingOpens.remove(playerId)
+        viewers.remove(playerId)?.let { lastClosed[playerId] = it }
     }
+
+    /** Only a close of the same project's window can turn a paired native packet into a new click. */
+    fun canReopen(player: Player, projectId: UUID): Boolean = lastClosed[player.uniqueId] == projectId
 
     @EventHandler
     fun onWorldChange(event: PlayerChangedWorldEvent) {
+        lastClosed.remove(event.player.uniqueId)
         pendingOpens.remove(event.player.uniqueId)
     }
 
@@ -485,6 +494,7 @@ internal class BuilderConstructionMenuManager(
         HandlerList.unregisterAll(this)
         menus.close()
         viewers.clear()
+        lastClosed.clear()
         cancelConfirmations.clear()
         pendingOpens.clear()
         resourceIndexes.clear()

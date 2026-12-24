@@ -25,6 +25,30 @@ import java.util.UUID
 import java.util.Locale
 
 class BuilderConstructionMenuMockBukkitTest : FunSpec({
+    test("closing the site menu allows immediate reopen and reopening after the index expires") {
+        withMenuFixture { fixture ->
+            val owner = fixture.paper.addPlayer("ReopenSite")
+            val project = fixture.project(owner.uniqueId)
+            fixture.openManager({ project }, { _, _ -> true }, { _, _, _ -> true }).use { menu ->
+                for (mode in listOf(GameMode.CREATIVE, GameMode.SURVIVAL)) {
+                    owner.gameMode = mode
+                    for (delay in listOf(0L, 1L, 21L)) {
+                        if (delay > 0) fixture.paper.performTicks(delay)
+                        menu.open(owner, project)
+                        owner.openInventory.topInventory.size shouldBe 27
+                        menu.canReopen(owner, project.projectId) shouldBe false
+                        val opened = owner.openInventory.topInventory
+                        menu.open(owner, project)
+                        (owner.openInventory.topInventory === opened) shouldBe true
+                        owner.closeInventory()
+                        menu.canReopen(owner, UUID.randomUUID()) shouldBe false
+                        menu.canReopen(owner, project.projectId) shouldBe true
+                    }
+                }
+            }
+        }
+    }
+
     test("a delayed resource index cannot open a replaced source and a fresh request retains the exact menu") {
         withMenuFixture { fixture ->
             val owner = fixture.paper.addPlayer("DelayedMenu").also { it.setLocale(Locale.forLanguageTag("ru-RU")) }

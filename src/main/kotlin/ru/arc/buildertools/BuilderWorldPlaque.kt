@@ -256,7 +256,7 @@ internal class BuilderWorldPlaque(
         const val SCALE = 2f
         private const val FACE_SEPARATION = .02f
         private const val PIXEL_SIZE = .025
-        private const val HIT_PADDING = .1
+        internal const val HIT_PADDING = .1
         private const val MAX_TARGET_WIDTH = 3.0
         internal const val MAX_UPWARD_SHIFT = .5
         internal const val MAX_SIDE_SHIFT = .5
