@@ -253,7 +253,7 @@ internal class BuilderToolsRuntime(
     private val stateCodec = PaperPlayerStateCodec()
     private val storageExecutor = ru.arc.core.BoundedAsyncExecutor("arc-builder-tools-storage", 1, 256)
     private var storageSealed = false
-    private val debugLine = StructuredDebugLine("ARC_BUILDER_TOOLS")
+    private val debugLine = StructuredDebugLine("ARC_BUILDER_TOOLS", maxFields = 35)
     private val actionDiagnostics = BuilderActionDiagnostics()
     private val wandKey = org.bukkit.NamespacedKey(plugin, "builder_selector")
     private val selections = BuilderSelectionController(

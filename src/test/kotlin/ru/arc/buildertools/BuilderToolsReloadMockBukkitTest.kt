@@ -88,7 +88,8 @@ class BuilderToolsReloadMockBukkitTest : FunSpec({
             val first = snapshot()
             snapshot() shouldBe first
             for (field in listOf("version=${plugin.pluginMeta.version}", "enabled=true state=up", "selections=1",
-                "system_books=1", "drafts_ready=true", "sample_stage=none", "locks=0", "operations=0")) first shouldContain field
+                "system_books=1", "drafts_ready=true", "sample_stage=none", "locks=0", "operations=0",
+                "coreprotect_removals=0", "coreprotect_placements=0", "coreprotect_failures=0")) first shouldContain field
             first shouldNotContain player.name.lowercase()
             first shouldNotContain player.uniqueId.toString()
             paper.server.dispatchCommand(console, "builder admin") shouldBe true

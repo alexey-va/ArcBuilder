@@ -1940,6 +1940,7 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
             )
             history.bridge.removals shouldBe 3L
             history.bridge.placements shouldBe 3L
+            journey.debugSnapshot() shouldContain "coreprotect_removals=3 coreprotect_placements=3 coreprotect_failures=1"
         }
     }
 
@@ -2690,6 +2691,8 @@ private class ArcBuilderJourney private constructor(
             as BuilderOperationLocks).operation(player.uniqueId)
 
     fun health() = runtime.runtimeHealthContribution()
+
+    fun debugSnapshot() = runtime.debugSnapshot()
 
     fun constructionPort(): BuilderConstructionProjectPort = BuilderToolsRuntime::class.java
         .getDeclaredField("constructionPort").apply { isAccessible = true }.get(runtime) as BuilderConstructionProjectPort
