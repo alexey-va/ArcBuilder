@@ -5,7 +5,6 @@ import com.google.gson.GsonBuilder
 import com.jeff_media.customblockdata.CustomBlockData
 import dev.lone.itemsadder.api.CustomBlock
 import org.bukkit.Bukkit
-import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.NamespacedKey
 import org.bukkit.block.Block
@@ -38,7 +37,6 @@ import ru.arc.paper.playerstate.PaperPlayerStateEnvelope
 import ru.arc.persistence.DurableAcknowledgementOutcome
 import ru.arc.persistence.DurableRecord
 import ru.arc.persistence.DurableRecordJournal
-import ru.arc.util.Logging.warn
 import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import java.util.Base64
@@ -585,39 +583,5 @@ internal class BuilderBlockSafety(
         )
         // These compound/stacked blocks do not have a lossless item exchange yet.
         private val UNSAFE_FRAGMENTS = listOf("CANDLE_CAKE", "TURTLE_EGG", "FROGSPAWN")
-    }
-}
-
-/** Reflection keeps CoreProtect optional at compile time while using its public runtime API. */
-internal class BuilderCoreProtectBridge private constructor(
-    private val api: Any,
-    private val logRemovalMethod: java.lang.reflect.Method,
-    private val logPlacementMethod: java.lang.reflect.Method,
-) {
-    fun logChange(user: String, location: Location, before: BlockData, after: BlockData) {
-        if (!before.material.isAir) invoke(logRemovalMethod, user, location, before)
-        if (!after.material.isAir) invoke(logPlacementMethod, user, location, after)
-    }
-
-    private fun invoke(method: java.lang.reflect.Method, user: String, location: Location, data: BlockData) {
-        val accepted = runCatching { method.invoke(api, user, location, data.material, data) as? Boolean }
-            .onFailure { warn("Builder-tools CoreProtect logging failed: {}", it.message) }
-            .getOrNull()
-        if (accepted == false) warn("Builder-tools CoreProtect rejected a block log at {}", location)
-    }
-
-    companion object {
-        fun resolve(): BuilderCoreProtectBridge? {
-            val plugin = Bukkit.getPluginManager().getPlugin("CoreProtect") ?: return null
-            if (!plugin.isEnabled) return null
-            return runCatching {
-                val api = plugin.javaClass.getMethod("getAPI").invoke(plugin)
-                val apiClass = api.javaClass
-                val parameters = arrayOf(String::class.java, Location::class.java, Material::class.java, BlockData::class.java)
-                val removal = apiClass.getMethod("logRemoval", *parameters)
-                val placement = apiClass.getMethod("logPlacement", *parameters)
-                BuilderCoreProtectBridge(api, removal, placement)
-            }.onFailure { warn("Builder-tools could not bind CoreProtect API: {}", it.message) }.getOrNull()
-        }
     }
 }

@@ -261,8 +261,9 @@ All ordinary world changes use `BuilderPlan` and `BuilderBlockChange` from
 4. The journal crosses `PREPARED` and `APPLYING` durability barriers before
    mutation. `BuilderOperationLocks` prevents conflicting player or chunk work.
 5. Changes are applied in bounded per-tick batches with
-   `Block.setBlockData(after, false)`. CoreProtect is notified for each applied
-   change when its bridge is available.
+   `Block.setBlockData(after, false)`. Each actual change is attributed to the
+   saved player in CoreProtect. An unchanged overlap advances the plan cursor
+   without a world write or history entry.
 6. Rewards are delivered and the journal becomes `COMMITTED`. Any failure
    restores prior block data and player state or leaves an explicit recovery
    hold instead of guessing about an ambiguous outcome.
@@ -270,8 +271,8 @@ All ordinary world changes use `BuilderPlan` and `BuilderBlockChange` from
    the same preview, confirmation, protection, journal, and recovery path.
 
 `BuilderToolsPaperSupport.kt` contains the local journal, exact item codec and
-inventory exchange, block-safety policy, placement-cost rules, and optional
-CoreProtect bridge. `BuilderPlayerRecoveryCoordinator` owns delayed player-state
+inventory exchange, block-safety policy, and placement-cost rules.
+`BuilderPlayerRecoveryCoordinator` owns delayed player-state
 recovery after disconnects or uncertain acknowledgement.
 
 `BuilderPlanningWork` owns one shared Core `BudgetedTaskQueue` for the runtime. All native
@@ -344,6 +345,21 @@ chunks, world border, Lands build permission, and placement checks. Wilderness
 is buildable. WorldGuard is deliberately not a dependency. CoreProtect is
 required by the bundled policy unless the runtime override disables that gate
 for a controlled test environment.
+
+`BuilderCoreProtectBridge` captures the previous Bukkit `BlockState` before
+mutation and reads the actual new state afterwards. It submits removal before
+placement, skips air and identical states, and preserves changes to block data
+such as orientation. Construction books capture both halves of a paired block
+before writing either. They submit history after the atomic placement succeeds.
+Undo, rollback and startup recovery use the saved player name. Native player
+placement events stay with CoreProtect's own listeners.
+
+With the required policy, a disabled API or a halted CE 25.0 consumer blocks
+new work. A rejected write causes compensation. If only removal was accepted,
+restoring the block submits only its placement. Restoring blocks and inventory
+remains possible during an audit outage. Debug counters distinguish accepted
+removals and placements from failures. CoreProtect owns asynchronous persistence,
+so acceptance alone cannot guarantee a durable database row.
 
 Optional integrations are discovered in `ru.arc.hooks`: Lands, Slimefun,
 ItemsAdder, EconomyShopGUI, RedisEconomy/Vault, and zAuctionHouse. Feature code

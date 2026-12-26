@@ -95,6 +95,7 @@ private data class BuilderConstructionWorldMutation(
     val before: BlockData,
     val after: BlockData,
     val required: Boolean,
+    val history: BuilderCoreProtectBridge.Change?,
 )
 
 internal class BuilderToolsRuntimeActivationException(
@@ -161,6 +162,7 @@ internal class BuilderToolsRuntime(
     private val lootTableAccess: BuilderLootTableAccess = PaperBuilderLootTableAccess,
     private val sendPlayerMessage: (Player, Component) -> Unit = { player, message -> player.sendMessage(message) },
     private val selectionTargetResolver: (Player, Double) -> BuilderBlockPos? = BuilderSelectionTarget::resolve,
+    private val coreProtect: BuilderCoreProtectBridge? = BuilderCoreProtectBridge.resolve(),
 ) : Listener, CommandExecutor, TabCompleter, AutoCloseable {
     private val systemBuildBookCatalog = if (systemBuildBookResolver == null) requireNotNull(BuilderToolsConfiguration.current(plugin.dataPath).systemBooks) { "System build-book catalog is not prepared" } else null
     private val systemBuildBookResolver = systemBuildBookResolver ?: requireNotNull(systemBuildBookCatalog)::resolve
@@ -245,7 +247,6 @@ internal class BuilderToolsRuntime(
 
         override fun fail(path: String): Nothing = throw BuilderUserFailure(path)
     }
-    private val coreProtect = BuilderCoreProtectBridge.resolve()
     private val journal = BuilderJournalStore(plugin.dataPath, config.maxChanges)
     private val constructionStore = BuilderConstructionProjectStore(plugin.dataPath, config.maxConstructionChanges)
     private val stateService = PaperPlayerStateService()
@@ -480,6 +481,10 @@ internal class BuilderToolsRuntime(
                 return false
             }
             try {
+                if (config.requireCoreProtect && coreProtect?.ready != true) {
+                    actionDiagnostics.constructionBlocked(context(), "coreprotect_unavailable")
+                    throw BuilderConstructionTemporarilyUnavailableException("coreprotect_unavailable")
+                }
                 val playerId = project.playerId
                 val change = step.change
                 val world = Bukkit.getWorld(change.position.worldId) ?: return denied("world_unavailable")
@@ -580,13 +585,14 @@ internal class BuilderToolsRuntime(
                 check(current == change.beforeBlockData || current == change.afterBlockData) {
                     "Builder construction block changed before atomic apply"
                 }
-                val required = current == change.beforeBlockData
+                val required = current != change.afterBlockData
                 if (required) {
                     check(canModify(project, atomicStep)) {
                         "Builder construction atomic companion cannot be modified"
                     }
                 }
-                BuilderConstructionWorldMutation(atomicStep, target, before, after, required)
+                val history = if (required) coreProtect?.begin(project.playerName, target) else null
+                BuilderConstructionWorldMutation(atomicStep, target, before, after, required, history)
             }
 
             val changed = mutableListOf<BuilderConstructionWorldMutation>()
@@ -602,11 +608,17 @@ internal class BuilderToolsRuntime(
                         lootTableAccess.apply(mutation.target, requiredLootTable(lootTableKey))
                     }
                 }
+                changed.forEach { mutation ->
+                    check(mutation.history?.record() != false || !config.requireCoreProtect) {
+                        "CoreProtect rejected construction history"
+                    }
+                }
             } catch (failure: Throwable) {
                 changed.asReversed().forEach { mutation ->
                     runCatching {
                         check(!PaperBlockProtection.isProtected(mutation.target)) { "Builder construction rollback target is protected" }
                         mutation.target.setBlockData(mutation.before, false)
+                        mutation.history?.record()
                     }
                         .exceptionOrNull()
                         ?.let(failure::addSuppressed)
@@ -614,9 +626,6 @@ internal class BuilderToolsRuntime(
                 throw failure
             }
 
-            changed.forEach { mutation ->
-                coreProtect?.logChange(project.playerName, mutation.target.location, mutation.before, mutation.after)
-            }
             val current = mutations.first()
             if (project.instantBuildRequestedBy == null) BuilderConstructionFeedback.play(
                 current.target.world,
@@ -662,7 +671,7 @@ internal class BuilderToolsRuntime(
         require(!config.requireLands || HookRegistry.landsHook != null) {
             "Builder-tools requires the active Lands integration"
         }
-        require(!config.requireCoreProtect || coreProtect != null) {
+        require(!config.requireCoreProtect || coreProtect?.ready == true) {
             "Builder-tools requires the active CoreProtect API"
         }
         operationLocks = BuilderOperationLocks(plugin).also(BuilderOperationLocks::beginRecoveryBarrier)
@@ -3190,6 +3199,10 @@ internal class BuilderToolsRuntime(
             rollback(player, operation, "inventory changed before apply")
             return
         }
+        if (config.requireCoreProtect && coreProtect?.ready != true) {
+            rollback(player, operation, "CoreProtect unavailable before apply")
+            return
+        }
         try {
             if (record.plan.costs.isNotEmpty()) {
                 operation.inventoryMutated = true
@@ -3221,6 +3234,10 @@ internal class BuilderToolsRuntime(
             rollback(player, operation, "game mode changed during apply")
             return
         }
+        if (config.requireCoreProtect && coreProtect?.ready != true) {
+            rollback(player, operation, "CoreProtect unavailable during apply")
+            return
+        }
         try {
             var processed = 0
             val plan = operation.record.plan
@@ -3228,14 +3245,18 @@ internal class BuilderToolsRuntime(
             while (processed < config.blocksPerTick && operation.appliedChanges < changes.size) {
                 val change = changes[operation.appliedChanges]
                 val block = block(requireWorld(change.position.worldId), change.position)
-                val before = Bukkit.createBlockData(change.beforeBlockData)
                 val after = Bukkit.createBlockData(change.afterBlockData)
                 ensureMutable(player, block, after.material.takeUnless(Material::isAir), plan.fillSelection)
                 check(block.blockData.asString == change.beforeBlockData) { "block changed after confirmation" }
-                block.setBlockData(after, false)
-                coreProtect?.logChange(operation.record.playerName, block.location, before, after)
+                val changed = change.beforeBlockData != change.afterBlockData
+                val history = if (changed) coreProtect?.begin(operation.record.playerName, block) else null
+                if (changed) block.setBlockData(after, false)
                 operation.appliedChanges++
                 processed++
+                if (history?.record() == false && config.requireCoreProtect) {
+                    rollback(player, operation, "CoreProtect rejected block history", history)
+                    return
+                }
             }
             operation.mutationBatches++
             val completed = operation.appliedChanges >= changes.size
@@ -3398,7 +3419,12 @@ internal class BuilderToolsRuntime(
             .onFailure { failure -> warn("Builder operation listener failed for {}", plan.id, failure) }
     }
 
-    private fun rollback(player: Player, operation: BuilderActiveOperation, reason: String) {
+    private fun rollback(
+        player: Player,
+        operation: BuilderActiveOperation,
+        reason: String,
+        rejectedChange: BuilderCoreProtectBridge.Change? = null,
+    ) {
         if (closed || operationLocks.operation(player.uniqueId) !== operation) return
         if (!rollbackPending.add(operation.record.operationId)) return
         operation.cancelled = true
@@ -3417,12 +3443,13 @@ internal class BuilderToolsRuntime(
                 val target = block(world, change.position)
                 val current = target.blockData.asString
                 check(current == change.afterBlockData || current == change.beforeBlockData) { "rollback encountered an externally changed block" }
-                if (current == change.afterBlockData) {
+                if (current == change.afterBlockData && current != change.beforeBlockData) {
                     check(!PaperBlockProtection.isProtected(target)) { "Builder rollback target is protected" }
-                    val after = Bukkit.createBlockData(change.afterBlockData)
                     val before = Bukkit.createBlockData(change.beforeBlockData)
+                    val history = rejectedChange?.takeIf { index == operation.appliedChanges - 1 }
+                        ?: coreProtect?.begin(operation.record.playerName, target)
                     target.setBlockData(before, false)
-                    coreProtect?.logChange(operation.record.playerName, target.location, after, before)
+                    history?.record()
                 }
                 index--
                 index < 0
@@ -4036,10 +4063,10 @@ internal class BuilderToolsRuntime(
             BuilderRecoveryAction.KEEP_BEFORE -> Unit
             BuilderRecoveryAction.RESTORE_BEFORE -> {
                 check(!PaperBlockProtection.isProtected(target)) { "Builder recovery target is protected" }
-                val after = Bukkit.createBlockData(change.afterBlockData)
                 val before = Bukkit.createBlockData(change.beforeBlockData)
+                val history = coreProtect?.begin(record.playerName, target)
                 target.setBlockData(before, false)
-                coreProtect?.logChange(record.playerName, target.location, after, before)
+                history?.record()
             }
         }
     }
@@ -4505,7 +4532,10 @@ internal class BuilderToolsRuntime(
             "health_refresh_ticks" to config.healthRefreshPeriodTicks,
             "blocks_per_tick" to config.blocksPerTick, "max_changes" to config.maxChanges,
             "lands_required" to capturedRequireLands, "lands" to (HookRegistry.landsHook != null),
-            "coreprotect_required" to config.requireCoreProtect, "coreprotect" to (coreProtect != null),
+            "coreprotect_required" to config.requireCoreProtect, "coreprotect" to (coreProtect?.ready == true),
+            "coreprotect_removals" to (coreProtect?.removals ?: 0L),
+            "coreprotect_placements" to (coreProtect?.placements ?: 0L),
+            "coreprotect_failures" to (coreProtect?.failures ?: 0L),
             "book_contracts" to config.bookContractsEnabled, "registry_ready" to book.registryReady,
             "registry_failed" to book.registryFailed, "drafts_ready" to book.draftJournalReady,
             "recovery_blocked" to (recoveryBlocked || book.recoveryBlocked), "recoveries" to playerRecoveries.pendingCount,
@@ -4570,7 +4600,7 @@ internal class BuilderToolsRuntime(
                     landsRequired = config.requireLands,
                     landsAvailable = HookRegistry.landsHook != null,
                     coreProtectRequired = config.requireCoreProtect,
-                    coreProtectAvailable = coreProtect != null,
+                    coreProtectAvailable = coreProtect?.ready == true,
                     shopRequired = config.shopEnabled,
                     shopAvailable = HookRegistry.shopPurchaseService != null,
                     bookContractsEnabled = config.bookContractsEnabled,

@@ -31,6 +31,7 @@ import org.bukkit.Material
 import org.bukkit.NamespacedKey
 import org.bukkit.World
 import org.bukkit.block.BlockFace
+import org.bukkit.block.BlockState
 import org.bukkit.block.Container
 import org.bukkit.block.data.Bisected
 import org.bukkit.block.data.BlockData
@@ -142,7 +143,8 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
     }
 
     test("startup isolates every interrupted player and block before sliced recovery restores inventories") {
-        strictMockBukkit(open = { ArcBuilderJourney.open(blocksPerTick = 1) }) { journey ->
+        val history = RecordingBuilderCoreProtect()
+        strictMockBukkit(open = { ArcBuilderJourney.open(blocksPerTick = 1, coreProtect = history.bridge) }) { journey ->
             journey.world.loadChunk(0, 2)
             val players = listOf("RecoverFirst", "RecoverLater").mapIndexed { index, name ->
                 val player = journey.builder(name, GameMode.SURVIVAL)
@@ -165,7 +167,7 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
             interrupted.all { it.phase == BuilderJournalPhase.APPLYING } shouldBe true
             players.forEach { journey.amount(it, Material.STONE) shouldBe 44 }
             val priorCounts = players.indices.map(::placed)
-            journey.restartForRecovery(awaitReady = false)
+            journey.restartForRecovery(awaitReady = false, coreProtect = history.bridge)
             // This runs before the journal read callback and its first capture.
             players.forEach { player ->
                 PlayerCommandPreprocessEvent(player, "/spawn").also(journey.paper::callEvent).isCancelled shouldBe true
@@ -182,6 +184,8 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
                 journey.health().state == RuntimeHealthState.UP && journey.activeLeases() == 0 &&
                     players.indices.all { index -> placed(index) == 0 && players[index].inventory.contents.toList() == before[index] }
             }
+            history.events.groupingBy { it.user }.eachCount() shouldBe players.associate { it.name to 600 }
+            history.events.all { it.action == "remove" && it.data == Material.STONE.createBlockData().asString } shouldBe true
             journey.stopForRecovery() shouldBe emptyList()
         }
     }
@@ -721,6 +725,7 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
     }
 
     test("system book places both door halves in the same construction tick") {
+        val history = RecordingBuilderCoreProtect()
         val definition = SystemBuildBookDefinition(
             buildingId = "atomic-door-test.schem",
             title = "Atomic door test",
@@ -733,7 +738,7 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
         every { topBlock.blockType.id } returns "minecraft:oak_door"
         mockkStatic(BukkitAdapter::class)
         try {
-            strictMockBukkit(open = { ArcBuilderJourney.open(systemResolver = { definition }) }) { journey ->
+            strictMockBukkit(open = { ArcBuilderJourney.open(systemResolver = { definition }, coreProtect = history.bridge) }) { journey ->
                 val bottom = Material.OAK_DOOR.createBlockData() as Door
                 bottom.half = Bisected.Half.BOTTOM
                 val top = bottom.clone() as Door
@@ -764,6 +769,10 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
                 journey.awaitSettled(player) {
                     bottomTarget.type == Material.OAK_DOOR && topTarget.type == Material.OAK_DOOR
                 }
+                history.events shouldBe listOf(
+                    BuilderHistoryEvent("place", player.name, bottomTarget.y, bottomTarget.blockData.asString),
+                    BuilderHistoryEvent("place", player.name, topTarget.y, topTarget.blockData.asString),
+                )
             }
         } finally {
             unmockkStatic(BukkitAdapter::class)
@@ -1639,6 +1648,34 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
         }
     }
 
+    test("move and undo log only the changing end when the destination already matches") {
+        val history = RecordingBuilderCoreProtect()
+        strictMockBukkit(open = { ArcBuilderJourney.open(blocksPerTick = 1, coreProtect = history.bridge) }) { journey ->
+            val player = journey.builder("MoveAudit", GameMode.CREATIVE)
+            val world = journey.world
+            player.teleport(Location(world, 0.5, 64.0, 3.5, -90f, 0f))
+            player.inventory.setItemInMainHand(ItemStack(Material.ECHO_SHARD))
+            player.performCommand("builder wand") shouldBe true
+            (0..1).forEach { world.getBlockAt(it, 64, 0).type = Material.STONE }
+            journey.select(player, world, player.inventory.itemInMainHand, 0, 64, 0, 0, 64, 0)
+            journey.command(player, "builder move") shouldBe true
+            checkNotNull(journey.renderer.plans[player.uniqueId]).changes.size shouldBe 2
+            history.events shouldBe emptyList()
+            player.performCommand("builder confirm") shouldBe true
+            journey.awaitSettled(player) { world.getBlockAt(0, 64, 0).type == Material.AIR }
+            world.getBlockAt(1, 64, 0).type shouldBe Material.STONE
+            val stone = Material.STONE.createBlockData().asString
+            history.events shouldBe listOf(BuilderHistoryEvent("remove", player.name, 64, stone))
+            journey.command(player, "builder undo") shouldBe true
+            player.performCommand("builder confirm") shouldBe true
+            journey.awaitSettled(player) { world.getBlockAt(0, 64, 0).type == Material.STONE }
+            history.events shouldBe listOf(
+                BuilderHistoryEvent("remove", player.name, 64, stone),
+                BuilderHistoryEvent("place", player.name, 64, stone),
+            )
+        }
+    }
+
     test("move rechecks visually unchanged occupied targets and restores interrupted preimages") {
         strictMockBukkit(open = { ArcBuilderJourney.open() }) { journey ->
             val player = journey.builder("MoveSameState", GameMode.CREATIVE)
@@ -1824,7 +1861,8 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
     }
 
     test("replace previews an exact survival exchange preserves state and remains undoable") {
-        strictMockBukkit(open = { ArcBuilderJourney.open() }) { journey ->
+        val history = RecordingBuilderCoreProtect()
+        strictMockBukkit(open = { ArcBuilderJourney.open(coreProtect = history.bridge) }) { journey ->
             val player = journey.builder("StateReplacer", GameMode.SURVIVAL)
             val world = journey.world
             player.teleport(Location(world, 0.5, 64.0, 3.5, 0f, 0f))
@@ -1848,6 +1886,7 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
             plan.changes.size shouldBe 1
             world.getBlockAt(0, 64, 0).blockData.asString shouldBe oak.asString
             journey.amount(player, Material.SPRUCE_STAIRS) shouldBe 1
+            history.events shouldBe emptyList()
 
             player.performCommand("builder confirm") shouldBe true
             journey.awaitSettled(player) { world.getBlockAt(0, 64, 0).type == Material.SPRUCE_STAIRS }
@@ -1858,6 +1897,10 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
             world.getBlockAt(1, 64, 0).type shouldBe Material.OAK_PLANKS
             journey.amount(player, Material.SPRUCE_STAIRS) shouldBe 0
             journey.amount(player, Material.OAK_STAIRS) shouldBe 1
+            history.events shouldBe listOf(
+                BuilderHistoryEvent("remove", player.name, 64, oak.asString),
+                BuilderHistoryEvent("place", player.name, 64, spruce.asString),
+            )
 
             journey.command(player, "builder undo") shouldBe true
             player.performCommand("builder confirm") shouldBe true
@@ -1865,6 +1908,90 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
             world.getBlockAt(0, 64, 0).blockData.asString shouldBe oak.asString
             journey.amount(player, Material.OAK_STAIRS) shouldBe 0
             journey.amount(player, Material.SPRUCE_STAIRS) shouldBe 1
+            history.events.size shouldBe 4
+            history.events.takeLast(2) shouldBe listOf(
+                BuilderHistoryEvent("remove", player.name, 64, spruce.asString),
+                BuilderHistoryEvent("place", player.name, 64, oak.asString),
+            )
+        }
+    }
+
+    test("a rejected replacement restores blocks inventory and only accepted CoreProtect events") {
+        val history = RecordingBuilderCoreProtect().apply { rejectPlacement = 2 }
+        strictMockBukkit(open = { ArcBuilderJourney.open(coreProtect = history.bridge) }) { journey ->
+            val player = journey.builder("AuditReject", GameMode.SURVIVAL)
+            val world = journey.world
+            player.teleport(Location(world, 0.5, 64.0, 3.5))
+            val targets = (0..1).map { x -> world.getBlockAt(x, 64, 0).apply { type = Material.STONE } }
+            player.inventory.setItemInMainHand(ItemStack(Material.ECHO_SHARD))
+            player.performCommand("builder wand") shouldBe true
+            journey.select(player, world, player.inventory.itemInMainHand, 0, 64, 0, 1, 64, 0)
+            player.inventory.addItem(ItemStack(Material.DIRT, 2))
+            journey.command(player, "builder replace stone dirt") shouldBe true
+            player.performCommand("builder confirm") shouldBe true
+            journey.awaitSettled(player) { history.bridge.failures == 1L && journey.amount(player, Material.DIRT) == 2 }
+            targets.map { it.type } shouldBe listOf(Material.STONE, Material.STONE)
+            journey.amount(player, Material.STONE) shouldBe 0
+            val stone = Material.STONE.createBlockData().asString
+            val dirt = Material.DIRT.createBlockData().asString
+            history.events.map { it.action to it.data } shouldBe listOf(
+                "remove" to stone, "place" to dirt, "remove" to stone,
+                "place" to stone, "remove" to dirt, "place" to stone,
+            )
+            history.bridge.removals shouldBe 3L
+            history.bridge.placements shouldBe 3L
+        }
+    }
+
+    test("book work pauses without required CoreProtect and retries only missing block history") {
+        val history = RecordingBuilderCoreProtect()
+        strictMockBukkit(open = { ArcBuilderJourney.open(coreProtect = history.bridge) }) { journey ->
+            val target = journey.world.getBlockAt(0, 64, 0)
+            val stone = Material.STONE.createBlockData().asString
+            val change = BuilderBlockChange(BuilderBlockPos(journey.world.uid, 0, 64, 0), target.blockData.asString, stone)
+            val input = BuilderItemCodec.aggregate(listOf(ItemStack(Material.STONE))).single()
+            val step = BuilderConstructionStep(change, input, null)
+            val active = protectionProject(UUID.randomUUID(), listOf(step)).copy(playerName = "BookOwner")
+            val project = checkNotNull(BuilderInstantConstruction.prepare(active, UUID.randomUUID(), active.updatedAtMillis + 1))
+            val port = journey.constructionPort()
+            history.running = false
+            shouldThrow<BuilderConstructionTemporarilyUnavailableException> { port.apply(project, step) }
+                .diagnosticReason shouldBe "coreprotect_unavailable"
+            history.running = true
+            history.enabled = false
+            shouldThrow<BuilderConstructionTemporarilyUnavailableException> { port.canModify(project, step) }
+            history.enabled = true
+            history.rejectPlacement = 1
+            shouldThrow<IllegalStateException> { port.apply(project, step) }
+            target.type shouldBe Material.AIR
+            history.events shouldBe emptyList()
+            port.apply(project, step) shouldBe 1
+            port.apply(project, step) shouldBe 0
+            history.bridge.begin(project.playerName, target).record() shouldBe true
+            history.events shouldBe listOf(BuilderHistoryEvent("place", "BookOwner", 64, stone))
+        }
+    }
+
+    test("a rejected door companion compensates only the accepted half before retry") {
+        val history = RecordingBuilderCoreProtect().apply { rejectPlacement = 2 }
+        strictMockBukkit(open = { ArcBuilderJourney.open(coreProtect = history.bridge) }) { journey ->
+            val world = journey.world
+            val input = BuilderItemCodec.aggregate(listOf(ItemStack(Material.OAK_DOOR))).single()
+            val steps = listOf(Bisected.Half.BOTTOM, Bisected.Half.TOP).mapIndexed { index, half ->
+                val target = world.getBlockAt(0, 64 + index, 0)
+                val data = (Material.OAK_DOOR.createBlockData() as Door).also { it.half = half }
+                val change = BuilderBlockChange(BuilderBlockPos(world.uid, 0, target.y, 0), target.blockData.asString, data.asString)
+                BuilderConstructionStep(change, input.takeIf { index == 0 }, null)
+            }
+            val active = protectionProject(UUID.randomUUID(), steps)
+            val project = checkNotNull(BuilderInstantConstruction.prepare(active, UUID.randomUUID(), active.updatedAtMillis + 1)).validated()
+            val port = journey.constructionPort()
+            shouldThrow<IllegalStateException> { port.apply(project, steps.first()) }
+            (64..65).map { world.getBlockAt(0, it, 0).type } shouldBe listOf(Material.AIR, Material.AIR)
+            history.events.map { it.action to it.y } shouldBe listOf("place" to 64, "remove" to 64)
+            port.apply(project, steps.first()) shouldBe 2
+            port.apply(project, steps.last()) shouldBe 0
+            history.events.map { it.action to it.y } shouldBe listOf("place" to 64, "remove" to 64, "place" to 64, "place" to 65)
         }
     }
 
@@ -2470,13 +2597,14 @@ private class ArcBuilderJourney private constructor(
         return durable
     }
 
-    fun restartForRecovery(awaitReady: Boolean = true) {
+    fun restartForRecovery(awaitReady: Boolean = true, coreProtect: BuilderCoreProtectBridge? = null) {
         runtime = BuilderToolsRuntime(
             plugin, BuilderToolsConfig(ConfigManager.ofModule(plugin.dataPath, "builder-tools.yml")).validated(),
             displayRenderer = renderer, physicsUpdater = RecordingBuilderPhysicsUpdater(),
             draftStorage = InMemoryBuilderDraftStorage(), systemBuildBookResolver = { null },
             schematicLoader = { id, _ -> java.util.concurrent.CompletableFuture.completedFuture(buildings[id] ?: schematicTestBuilding(id)) },
             selectionTargetResolver = { player, _ -> targetCells[player.uniqueId] },
+            coreProtect = coreProtect,
         )
         checkNotNull(plugin.getCommand("builder")).setExecutor(runtime)
         if (awaitReady) await("sliced startup journal recovery") { runtime.runtimeHealthContribution().state == RuntimeHealthState.UP }
@@ -2659,6 +2787,7 @@ private class ArcBuilderJourney private constructor(
             lootTableAccess: BuilderLootTableAccess = PaperBuilderLootTableAccess,
             schematicLoader: ((String, String?) -> java.util.concurrent.CompletableFuture<Building>)? = null,
             replaceableMaterials: List<String>? = null,
+            coreProtect: BuilderCoreProtectBridge? = null,
         ): ArcBuilderJourney {
             mockkStatic(PacketEvents::class)
             try {
@@ -2681,7 +2810,7 @@ private class ArcBuilderJourney private constructor(
                 val config = ConfigManager.ofModule(plugin.dataPath, "builder-tools.yml").apply {
                     setBoolean("enabled", true)
                     setStringList("allowed-worlds", listOf("*"))
-                    setBoolean("safety.require-coreprotect", false)
+                    setBoolean("safety.require-coreprotect", coreProtect != null)
                     setBoolean("shop.enabled", false)
                     setInt("limits.blocks-per-tick", blocksPerTick)
                     replaceableMaterials?.let { setStringList("safety.replaceable-materials", it) }
@@ -2709,6 +2838,7 @@ private class ArcBuilderJourney private constructor(
                     // Native ray/face/bounds semantics have their own focused fixture.
                     // These journeys drive the same resolver boundary for both tick and input.
                     selectionTargetResolver = { player, _ -> targetCells[player.uniqueId] },
+                    coreProtect = coreProtect,
                 )
                 checkNotNull(plugin.getCommand("builder")).apply {
                     setExecutor(runtime)
@@ -2732,6 +2862,28 @@ private class ArcBuilderJourney private constructor(
                 throw failure
             }
         }
+    }
+}
+
+private data class BuilderHistoryEvent(val action: String, val user: String, val y: Int, val data: String)
+
+/** Match CoreProtect's reflected overloads. A refused write must leave no event. */
+private class RecordingBuilderCoreProtect {
+    val events = mutableListOf<BuilderHistoryEvent>()
+    // BlockMock.setBlockData leaves its cached state stale. Supply the snapshot Paper returns.
+    val bridge = BuilderCoreProtectBridge(this, capture = { block ->
+        block.getState(true).also { it.blockData = block.blockData }
+    }) { running }
+    var running = true
+    var enabled = true
+    var rejectPlacement = 0
+    private var placementCalls = 0
+
+    fun isEnabled() = enabled
+    fun logRemoval(user: String, state: BlockState) = events.add(BuilderHistoryEvent("remove", user, state.y, state.blockData.asString))
+    fun logPlacement(user: String, state: BlockState): Boolean {
+        if (++placementCalls == rejectPlacement) return false
+        return events.add(BuilderHistoryEvent("place", user, state.y, state.blockData.asString))
     }
 }
 
