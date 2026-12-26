@@ -22,6 +22,7 @@ import ru.arc.paper.testing.MockBukkitTestRuntime
 import ru.arc.paper.testing.failOnUnsupportedMockBukkitOperation
 import ru.arc.paper.api.VisualPacketAdmission
 import java.util.UUID
+import java.util.function.LongPredicate
 import java.util.concurrent.CompletableFuture
 import java.util.logging.Logger
 
@@ -54,7 +55,7 @@ class BuilderPacketRendererTest : FunSpec({
                 LifecycleTaskScope(scheduler = TestTaskScheduler()).use { tasks ->
                     BuilderBlockDisplayRenderer(
                         plugin, 32, 1f, false, 64.0, 20L, mockk(relaxed = true), tasks,
-                        packets = packets, sentChunks = { setOf(0L) },
+                        packets = packets, chunkVisibility = { LongPredicate { key -> key == 0L } },
                     ).use { renderer ->
                         val first = BuilderBlockPos(world.uid, 4, 64, 4)
                         val second = BuilderBlockPos(world.uid, 8, 68, 8)
@@ -143,7 +144,7 @@ class BuilderPacketRendererTest : FunSpec({
                 LifecycleTaskScope(scheduler = scheduler).use { tasks ->
                     BuilderBlockDisplayRenderer(
                         plugin, 32, 1f, false, 64.0, 20L, mockk(relaxed = true), tasks,
-                        packets = packets, sentChunks = { setOf(0L) },
+                        packets = packets, chunkVisibility = { LongPredicate { key -> key == 0L } },
                     ).use { renderer ->
                         val first = BuilderBlockPos(world.uid, 4, 64, 4)
                         val second = BuilderBlockPos(world.uid, 8, 68, 8)

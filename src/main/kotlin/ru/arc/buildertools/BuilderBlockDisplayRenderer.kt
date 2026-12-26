@@ -31,6 +31,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
 import java.util.UUID
 import java.util.PriorityQueue
+import java.util.function.LongPredicate
 
 /**
  * Preview lifecycle boundary owned by the runtime.
@@ -110,7 +111,7 @@ internal class BuilderBlockDisplayRenderer(
     private val taskScope: LifecycleTaskScope,
     movementPeriodTicks: Long = 2L,
     private val packets: BuilderPreviewPacketTransport = PacketEventsBuilderPreviewTransport(plugin),
-    private val sentChunks: (Player) -> Set<Long> = Player::getSentChunkKeys,
+    private val chunkVisibility: (Player) -> LongPredicate = { viewer -> LongPredicate(viewer::isChunkSent) },
     planningTasks: BuilderPlanningTasks? = null,
     private val blockDataRotation: BuilderBlockDataRotation = PaperBuilderBlockDataRotation,
     private val worldBookControlsEnabled: Boolean = false,
@@ -860,7 +861,7 @@ internal class BuilderBlockDisplayRenderer(
             return
         }
         targetAudiences.getOrPut(id, ::BuilderPacketScene)
-            .update(displays, mapOf(id to BuilderPacketViewer(connection, sentChunks(viewer))))
+            .update(displays, mapOf(id to BuilderPacketViewer(connection, chunkVisibility(viewer))))
     }
 
     private fun targetDisplays(viewer: Player) = listOf(Layer.TARGET, Layer.ASSIST).flatMap { layer ->
@@ -889,7 +890,7 @@ internal class BuilderBlockDisplayRenderer(
             return
         }
         audiences.getOrPut(viewerId, ::BuilderPacketScene)
-            .update(displays, mapOf(viewerId to BuilderPacketViewer(connection, sentChunks(viewer))))
+            .update(displays, mapOf(viewerId to BuilderPacketViewer(connection, chunkVisibility(viewer))))
     }
 
     @EventHandler

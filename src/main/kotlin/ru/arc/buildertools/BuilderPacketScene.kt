@@ -1,11 +1,13 @@
 package ru.arc.buildertools
 
 import java.util.UUID
+import java.util.function.LongPredicate
 import kotlin.math.floor
 
-internal data class BuilderPacketViewer(
+/** Synchronous input only. Never retain the player-backed predicate in the scene or send it to Netty. */
+internal class BuilderPacketViewer(
     val connection: BuilderPreviewConnection,
-    val sentChunks: Set<Long>,
+    val isChunkSent: LongPredicate,
 )
 
 /** Main-thread viewer state for one ephemeral preview, including client chunk eviction. */
@@ -25,26 +27,37 @@ internal class BuilderPacketScene : AutoCloseable {
                 removeViewer(playerId)
                 previous = null
             }
-            val desired = displays.asSequence()
-                .filter { it.chunkKey() in snapshot.sentChunks }
-                .associateBy(BuilderPacketDisplay::entityId)
+            // Adjacent preview blocks often share a chunk. Recheck even the same chunk on the next update.
+            val desired = linkedMapOf<Int, BuilderPacketDisplay>()
+            var checked = false
+            var lastChunk = 0L
+            var sent = false
+            for (display in displays) {
+                val chunk = display.chunkKey()
+                if (!checked || chunk != lastChunk) {
+                    sent = snapshot.isChunkSent.test(chunk)
+                    checked = true
+                    lastChunk = chunk
+                }
+                if (sent) desired[display.entityId] = display
+            }
             val previousDesired = previous?.desired.orEmpty()
             if (previousDesired != desired) {
                 val removedIds = previousDesired.keys - desired.keys
                 snapshot.connection.submit(desired.values.toList(), removedIds)
             }
-            viewers[playerId] = Viewer(snapshot.connection, desired.toMutableMap())
+            viewers[playerId] = Viewer(snapshot.connection, desired)
         }
     }
 
     fun forgetChunk(playerId: UUID, chunkKey: Long) {
         val viewer = viewers[playerId] ?: return
-        val forgotten = viewer.desired.values.filter { it.chunkKey() == chunkKey }
+        val forgotten = viewer.desired.values.mapNotNullTo(linkedSetOf()) {
+            if (it.chunkKey() == chunkKey) it.entityId else null
+        }
         if (forgotten.isEmpty()) return
-        val retained = viewer.desired.values.filterNot { it.chunkKey() == chunkKey }
-        viewer.desired.clear()
-        retained.forEach { viewer.desired[it.entityId] = it }
-        viewer.connection.submit(retained, forgotten.mapTo(linkedSetOf(), BuilderPacketDisplay::entityId))
+        forgotten.forEach(viewer.desired::remove)
+        viewer.connection.submit(viewer.desired.values.toList(), forgotten)
     }
 
     fun removeViewer(playerId: UUID) {

@@ -24,6 +24,7 @@ import ru.arc.paper.testing.MockBukkitTestRuntime
 import ru.arc.paper.testing.failOnUnsupportedMockBukkitOperation
 import ru.arc.text.LocalizedMiniMessage
 import java.util.UUID
+import java.util.function.LongPredicate
 
 class BuilderMovingPreviewRendererTest : FunSpec({
     test("same-window paste translation retains every block and frame identity while updating its pose") {
@@ -387,7 +388,7 @@ private fun withMovingPreview(previewLimit: Int = 32, test: (MovingPreviewFixtur
                 LifecycleTaskScope(scheduler = scheduler).use { tasks ->
                     BuilderBlockDisplayRenderer(
                         plugin, previewLimit, 1f, false, 64.0, 20L, messages, tasks,
-                        packets = packets, sentChunks = { visibleChunks },
+                        packets = packets, chunkVisibility = { LongPredicate(visibleChunks::contains) },
                         blockDataRotation = BuilderBlockDataRotation { data, _ -> data },
                     ).use { renderer ->
                         test(MovingPreviewFixture(world, otherWorld, player, scheduler, renderer, sent, active, conversions))
