@@ -245,14 +245,8 @@ object BuilderToolsModule : PluginModule, CommandExecutor, TabCompleter {
         val config = prepared.settings
         BuilderLocalePolicy.configure(config.defaultLocaleTag, config.followClientLocale)
         if (!config.enabled) return null
-        val catalog = checkNotNull(prepared.systemBooks)
-        return BuilderToolsRuntime(
-            ARC.instance,
-            config,
-            systemBuildBookResolver = catalog::resolve,
-            systemBuildBookIds = catalog.enabledBuildingIds,
-            systemBuildBookStarterIds = catalog.starterBuildingIds,
-        )
+        // The installed catalogue owns both synchronous grants and counts observed during previews.
+        return BuilderToolsRuntime(ARC.instance, config)
     }
 
     private fun safeReloadReason(failure: Throwable): String =

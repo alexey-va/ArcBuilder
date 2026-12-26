@@ -508,6 +508,26 @@ class BuilderToolsReloadPreflightTest : FunSpec({
         Files.readAllBytes(path).contentEquals(editedBytes) shouldBe true
     }
 
+    test("the captured catalogue may cross three MiB and still receives structural and count validation") {
+        val root = configRoot()
+        Config(root, "modules/builder-tools.yml").apply {
+            setBoolean("enabled", true)
+            setStringList("allowed-worlds", listOf("world"))
+            saveStrict()
+        }
+        val books = root.resolve("modules/system-build-books.yml")
+        // Cross the scanner limit without retaining fifteen thousand YAML nodes in the test.
+        val padding = "# " + "x".repeat(3 * 1024 * 1024) + "\n"
+        val entry = "books:\n  - building-id: cabin\n    title: Дом\n    player-enabled: true\n    block-count: 5182\n"
+        Files.writeString(books, padding + entry)
+        val loaded = checkNotNull(BuilderToolsReloadPreflight.prepare(root).systemBooks)
+        loaded.resolve(ru.arc.autobuild.BuildBookData("cabin", "Дом"))?.blockCount shouldBe 5182
+        Files.writeString(books, padding + entry + "    block-count: 1\n")
+        shouldThrowAny { BuilderToolsReloadPreflight.prepare(root) }.message.orEmpty() shouldContain "duplicate key"
+        Files.writeString(books, entry.replace("5182", "-1"))
+        shouldThrowAny { BuilderToolsReloadPreflight.prepare(root) }.message.orEmpty() shouldContain "block count"
+    }
+
     test("transient edits cannot change the validated catalog or publish uncaptured defaults") {
         val root = configRoot()
         val builder = root.resolve("modules/builder-tools.yml")

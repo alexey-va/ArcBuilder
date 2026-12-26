@@ -13,6 +13,7 @@ internal class BuilderBookRequests(private val scope: LifecycleTaskScope) : Auto
     private val pending = mutableMapOf<UUID, MutableMap<Any, Ticket>>()
     private var closed = false
     val size: Int get() = pending.values.sumOf { it.size }
+    fun contains(playerId: UUID): Boolean = playerId in pending
 
     fun <T> run(
         player: Player,

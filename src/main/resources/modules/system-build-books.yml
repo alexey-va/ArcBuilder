@@ -1,51 +1,61 @@
 # Reviewed physical one-use books backed by the shared ARC schematic root.
 books:
   - building-id: players/amogus_1
+    block-count: 4420
     aliases: [amogus_1.schem]
     title: Amogus
     player-enabled: true
     materials-included: true
   - building-id: players/bank_samurai
+    block-count: 7680
     aliases: [bank_samurai.schem]
     title: Банк в японском стиле
     player-enabled: true
     materials-included: true
   - building-id: players/baton_house
+    block-count: 6279
     aliases: [baton_house.schem]
     title: Дом Baton
     player-enabled: true
     materials-included: true
   - building-id: players/baton_house_2
+    block-count: 30450
     aliases: [baton_house_2.schem]
     title: Дом Baton II
     player-enabled: true
     materials-included: true
   - building-id: players/koxae_1
+    block-count: 124416
     aliases: [koxae_1.schem]
     title: Дом Koxae
     player-enabled: true
     materials-included: true
   - building-id: players/medium_wooden_house
+    block-count: 15950
     aliases: [medium_wooden_house.schem]
     title: Средний деревянный дом
     player-enabled: true
     materials-included: true
   - building-id: players/pagoda_1
+    block-count: 7245
     aliases: [pagoda_1.schem]
     title: Пагода
     player-enabled: true
     materials-included: true
   - building-id: players/schvec_big
+    block-count: 69960
     aliases: [schvec_big.schem]
     title: Большой дом Schvec
     player-enabled: true
     materials-included: true
   - building-id: players/shvec_house_1
+    block-count: 4752
     aliases: [shvec_house_1.schem]
     title: Дом Shvec
     player-enabled: true
     materials-included: true
   - building-id: players/viking
+    block-count: 599
     aliases: [viking.schem]
     title: Стартовый дом
     player-enabled: true
@@ -53,23 +63,27 @@ books:
     materials-included: true
     container-loot-table: minecraft:chests/spawn_bonus_chest
   - building-id: players/viking2
+    block-count: 1144
     aliases: [viking2.schem]
     title: Большой дом викинга
     player-enabled: true
     materials-included: true
   - building-id: atelier/forest-cabin
+    block-count: 1417
     aliases: [atelier-forest-cabin.schem]
     title: Лесной сруб
     player-enabled: true
     starter-enabled: true
     materials-included: true
   - building-id: atelier/stone-cottage
+    block-count: 1460
     aliases: [atelier-stone-cottage.schem]
     title: Каменный домик
     player-enabled: true
     starter-enabled: true
     materials-included: true
   - building-id: atelier/birch-cottage
+    block-count: 1249
     aliases: [atelier-birch-cottage.schem]
     title: Берёзовый коттедж
     player-enabled: true

@@ -13,6 +13,7 @@ internal data class SystemBuildBookDefinition(
     val starterEnabled: Boolean = false,
     val containerLootTableKey: String? = null,
     val aliases: List<String> = emptyList(),
+    val blockCount: Int? = null,
 ) {
     fun validated(): SystemBuildBookDefinition = apply {
         require(buildingId.length <= 160 && ArcSchematicIds.isValid(buildingId)) {
@@ -24,6 +25,7 @@ internal data class SystemBuildBookDefinition(
         require(title.isNotBlank() && title.length <= 64 && title.none(Char::isISOControl)) {
             "System build-book title is invalid"
         }
+        require(blockCount == null || blockCount >= 0) { "System build-book block count is invalid" }
         containerLootTableKey?.let { key ->
             require(key.length <= 256 && LOOT_TABLE_KEY.matches(key)) {
                 "System build-book container loot-table key is invalid"
@@ -49,6 +51,9 @@ internal class SystemBuildBookCatalog private constructor(
         }
     }
 
+    // Only deviations from the published catalogue. No snapshots, files or player IDs are retained.
+    private val observedCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
     val enabledBuildingIds: List<String> = definitions.filter { it.playerEnabled }.map { it.buildingId }.sorted()
     val starterBuildingIds: List<String> = definitions
         .filter { it.playerEnabled && it.starterEnabled }
@@ -58,7 +63,16 @@ internal class SystemBuildBookCatalog private constructor(
     fun resolve(data: BuildBookData): SystemBuildBookDefinition? {
         if (data.playerCreated) return null
         val definition = definitions[catalogueKey(data.buildingId)]?.takeIf(SystemBuildBookDefinition::playerEnabled) ?: return null
-        return definition
+        val observed = observedCounts[definition.buildingId] ?: return definition
+        return definition.copy(blockCount = observed)
+    }
+
+    /** A successful load can observe a replacement at a mutable catalogue path. */
+    fun observeBlockCount(buildingId: String, count: Int) {
+        require(count >= 0)
+        val definition = definitions[catalogueKey(buildingId)]?.takeIf { it.playerEnabled } ?: return
+        if (definition.blockCount == count) observedCounts.remove(definition.buildingId)
+        else observedCounts[definition.buildingId] = count
     }
 
     companion object {
@@ -105,6 +119,10 @@ internal class SystemBuildBookCatalog private constructor(
                         }
                         value.map { it as String }
                     } ?: emptyList(),
+                    blockCount = if ("block-count" in raw) {
+                        raw["block-count"] as? Int
+                            ?: throw IllegalArgumentException("System build-book block count must be an integer")
+                    } else null,
                 ).validated()
             }
             return SystemBuildBookCatalog(definitions)

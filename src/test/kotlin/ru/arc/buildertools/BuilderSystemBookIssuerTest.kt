@@ -51,7 +51,7 @@ class BuilderSystemBookIssuerTest : FunSpec({
         }
     }
 
-    test("self issuance immediately stores catalogue metadata without content digests or a guessed block count") {
+    test("self issuance immediately stores catalogue metadata with an exact cached size and no content digests") {
         withPlayerIssuer { fixture ->
             fixture.issue()
 
@@ -63,7 +63,9 @@ class BuilderSystemBookIssuerTest : FunSpec({
             book.instanceId shouldBe null
             book.schematicSha256 shouldBe null
             book.contentSha256 shouldBe null
-            book.blockCount shouldBe null
+            book.blockCount shouldBe 5182
+            val lore = checkNotNull(fixture.player.inventory.getItem(0)?.itemMeta?.lore()).map(fixture.plain::serialize)
+            lore shouldContain "Объём: 5182 блока"
             val success = fixture.plain.serialize(checkNotNull(fixture.player.nextComponentMessage()))
             success shouldContain "Книга выдана игроку ${fixture.player.name}"
             success shouldContain fixture.definition.title
@@ -85,7 +87,7 @@ class BuilderSystemBookIssuerTest : FunSpec({
                 book.buildingId shouldBe fixture.definition.buildingId
                 book.schematicSha256 shouldBe null
                 book.contentSha256 shouldBe null
-                book.blockCount shouldBe null
+                book.blockCount shouldBe 5182
                 fixture.player.inventory.contents.filterNotNull() shouldBe emptyList()
             }
         }
@@ -107,7 +109,7 @@ class BuilderSystemBookIssuerTest : FunSpec({
                     book.cooldownSeconds shouldBe if (index == 1) 0L else null
                     book.schematicSha256 shouldBe null
                     book.contentSha256 shouldBe null
-                    book.blockCount shouldBe null
+                    book.blockCount shouldBe 5182
                 }
             fixture.player.inventory.contents.filterNotNull() shouldBe emptyList()
             verify(exactly = 2) { console.sendMessage(match<String> { it.startsWith("SYSTEM_BOOK_ISSUED player=Give ") }) }
@@ -131,14 +133,14 @@ class BuilderSystemBookIssuerTest : FunSpec({
             book.buildingId shouldBe "give"
             book.schematicSha256 shouldBe null
             book.contentSha256 shouldBe null
-            book.blockCount shouldBe null
+            book.blockCount shouldBe 5182
             recipient.inventory.contents.filterNotNull() shouldBe emptyList()
         }
     }
 
     test("legacy alias issuance stores the canonical default with its configured selector and material policy") {
         withPlayerIssuer { fixture ->
-            val alternative = fixture.definition.copy(buildingId = "minecolonies/farm", title = "Ферма", materialsIncluded = false)
+            val alternative = fixture.definition.copy(buildingId = "minecolonies/farm", title = "Ферма", materialsIncluded = false, blockCount = 77)
             val byId = mapOf("old-house.schem" to fixture.definition,
                 fixture.definition.buildingId to fixture.definition, alternative.buildingId to alternative)
 
@@ -152,13 +154,13 @@ class BuilderSystemBookIssuerTest : FunSpec({
             book.systemMaterialsIncluded shouldBe fixture.definition.materialsIncluded
             book.schematicSha256 shouldBe null
             book.contentSha256 shouldBe null
-            book.blockCount shouldBe null
+            book.blockCount shouldBe 5182
         }
     }
 
     test("random issuance supports starter and explicit pools using only catalogue metadata") {
         withPlayerIssuer { fixture ->
-            val alternative = fixture.definition.copy(buildingId = "minecolonies/farm", title = "Ферма", materialsIncluded = false)
+            val alternative = fixture.definition.copy(buildingId = "minecolonies/farm", title = "Ферма", materialsIncluded = false, blockCount = 77)
             val definitions = listOf(fixture.definition, alternative)
             val byId = definitions.associateBy(SystemBuildBookDefinition::buildingId)
             val ids = definitions.map(SystemBuildBookDefinition::buildingId)
@@ -172,10 +174,23 @@ class BuilderSystemBookIssuerTest : FunSpec({
                 book.systemMaterialsIncluded shouldBe selected.materialsIncluded
                 book.selectableBuildingIds shouldBe ids
                 book.cooldownSeconds shouldBe 0L
-                book.blockCount shouldBe null
+                book.blockCount shouldBe selected.blockCount
                 book.schematicSha256 shouldBe null
                 book.contentSha256 shouldBe null
             }
+        }
+    }
+
+    test("an unmeasured catalogue entry refuses synchronously without a late or incomplete item") {
+        withPlayerIssuer { fixture ->
+            val console = mockk<ConsoleCommandSender>(relaxed = true)
+            BuilderSystemBookIssuer.issue(console, listOf(fixture.player.name, fixture.definition.buildingId),
+                { fixture.definition.copy(blockCount = null) }, fixture.messages,
+                permissionDenied = { error("must not deny") }) shouldBe true
+            verify(exactly = 1) { console.sendMessage(match<String> { it.startsWith("SYSTEM_BOOK_REFUSED ") }) }
+            verify(exactly = 0) { console.sendMessage(match<String> { it.startsWith("SYSTEM_BOOK_ISSUED ") }) }
+            fixture.paper.performTicks(3)
+            fixture.player.inventory.contents.filterNotNull() shouldBe emptyList()
         }
     }
 
@@ -399,7 +414,7 @@ class BuilderSystemBookIssuerTest : FunSpec({
         verify { admin.sendMessage(messages.render("book.system-issue.usage", BuilderLocalePolicy.localeTag(admin))) }
     }
     test("issued catalogue data preserves title and material policy without inventing a player contract") {
-        val definition = SystemBuildBookDefinition("house.schem", "Стартовый домик", true, false)
+        val definition = SystemBuildBookDefinition("house.schem", "Стартовый домик", true, false, blockCount = 0)
         val data = BuilderSystemBookIssuer.data(definition)
         data.buildingId shouldBe "house.schem"
         data.title shouldBe "Стартовый домик"
@@ -409,7 +424,7 @@ class BuilderSystemBookIssuerTest : FunSpec({
         data.instanceId shouldBe null
         data.schematicSha256 shouldBe null
         data.contentSha256 shouldBe null
-        data.blockCount shouldBe null
+        data.blockCount shouldBe 0
         BuilderSystemBookIssuer.data(definition.copy(materialsIncluded = true)).systemMaterialsIncluded shouldBe true
     }
     test("random selection validates the starter pool and keeps every valid option") {
@@ -417,7 +432,7 @@ class BuilderSystemBookIssuerTest : FunSpec({
         every { BuildBookSettings.maxOffset } returns 64
         try {
             val definitions = (1..30).map { id ->
-                SystemBuildBookDefinition("starter-$id.schem", "Starter $id", true, false)
+                SystemBuildBookDefinition("starter-$id.schem", "Starter $id", true, false, blockCount = id)
             }
             val byId = definitions.associateBy(SystemBuildBookDefinition::buildingId)
             val selected = BuilderSystemBookIssuer.selectRandomDefinition(
@@ -453,7 +468,7 @@ private class PlayerIssuerFixture(
     val player: PlayerMock,
     val messages: LocalizedMiniMessage,
 ) {
-    val definition = SystemBuildBookDefinition("civs/alpine-house", "Северный дом", true, true)
+    val definition = SystemBuildBookDefinition("civs/alpine-house", "Северный дом", true, true, blockCount = 5182)
     val plain = PlainTextComponentSerializer.plainText()
     fun issue(requestedId: String = definition.buildingId): Boolean =
         BuilderSystemBookIssuer.issue(player, listOf(requestedId), { definition }, messages,

@@ -32,6 +32,9 @@ internal object BuilderBookAuctionTokenCodec {
     private val instanceKey get() = key("build_book_auction_instance")
     private val leaseKey get() = key("build_book_auction_lease")
 
+    fun isTagged(item: ItemStack): Boolean =
+        item.itemMeta?.persistentDataContainer?.let { it.has(instanceKey) || it.has(leaseKey) } == true
+
     fun attach(item: ItemStack, token: BuilderBookAuctionToken): ItemStack = item.clone().also { updated ->
         val data = requireNotNull(BuildBookCodec.read(updated)) { "Auction token requires a build book" }
         require(data.available && data.instanceId == token.instanceId) { "Auction token identity does not match build book" }

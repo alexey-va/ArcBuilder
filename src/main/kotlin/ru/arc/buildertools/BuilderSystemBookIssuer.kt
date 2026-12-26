@@ -177,5 +177,7 @@ internal object BuilderSystemBookIssuer {
         buildingId = definition.buildingId,
         title = definition.title,
         systemMaterialsIncluded = definition.materialsIncluded,
+        blockCount = definition.blockCount
+            ?: throw Refused("catalogue-unavailable", "Catalogue entry has no verified block count"),
     )
 }

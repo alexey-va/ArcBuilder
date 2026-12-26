@@ -3,6 +3,7 @@ package ru.arc.buildertools
 import com.destroystokyo.paper.event.brigadier.AsyncPlayerSendSuggestionsEvent
 import com.mojang.brigadier.suggestion.Suggestions
 import io.papermc.paper.command.brigadier.MessageComponentSerializer
+import io.papermc.paper.event.player.PlayerInventorySlotChangeEvent
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import net.kyori.adventure.title.Title
@@ -41,6 +42,7 @@ import org.bukkit.persistence.PersistentDataType
 import org.bukkit.plugin.java.JavaPlugin
 import ru.arc.ARC
 import ru.arc.buildertools.display.BuilderDisplayEditor
+import ru.arc.autobuild.canonicalSystemBook
 import ru.arc.autobuild.BuildBookCodec
 import ru.arc.autobuild.BuildBookData
 import ru.arc.autobuild.BuildBookSettings
@@ -174,6 +176,7 @@ internal class BuilderToolsRuntime(
         ?: requireNotNull(BuilderToolsConfiguration.current(plugin.dataPath).schematicsRoot) { "Schematics root is not prepared" })
     private val loadBuilding = schematicLoader ?: schematics::load
     private val bookRequests = BuilderBookRequests(taskScope)
+    private val pendingVolumeChecks = mutableSetOf<UUID>()
     private val planningTasks = BuilderPlanningWork(taskScope)
     private val displayRenderer = displayRenderer ?: BuilderBlockDisplayRenderer(
         plugin,
@@ -980,7 +983,10 @@ internal class BuilderToolsRuntime(
                 },
                 onResolved = { playerId ->
                     releaseStartupRecoveryLock(playerId)
-                    Bukkit.getPlayer(playerId)?.takeIf(Player::isOnline)?.let(books::onPlayerAvailable)
+                    Bukkit.getPlayer(playerId)?.takeIf(Player::isOnline)?.let {
+                        books.onPlayerAvailable(it)
+                        checkBookVolumesLater(it)
+                    }
                 },
             ).also { initializedPlayerRecoveries = it }
             publishRuntimeHealth()
@@ -1493,6 +1499,7 @@ internal class BuilderToolsRuntime(
     fun onSelectionToolSlotChange(event: PlayerItemHeldEvent) {
         invalidatePendingBookRequests(event.player.uniqueId)
         dismissSelectionControls(event.player.uniqueId)
+        if (event.player.inventory.getItem(event.newSlot)?.type == Material.BOOK) checkBookVolumesLater(event.player)
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -4046,7 +4053,10 @@ internal class BuilderToolsRuntime(
             operationLocks.endRecoveryBarrier()
             // Draft startup installed exact holds while the global guard was in
             // place. Admit recovery now, before another native event can run.
-            Bukkit.getOnlinePlayers().forEach(books::onPlayerAvailable)
+            Bukkit.getOnlinePlayers().forEach {
+                books.onPlayerAvailable(it)
+                checkBookVolumesLater(it)
+            }
         }
     }
 
@@ -4054,6 +4064,7 @@ internal class BuilderToolsRuntime(
         recovering = false
         cleanupOldRecords()
         books.onGeneralRecoveryFinished()
+        Bukkit.getOnlinePlayers().forEach { checkBookVolumesLater(it) }
         info(debugLine.line("event" to "recovery_ready", "records" to recordCount, "pending_players" to playerRecoveries.pendingCount))
     }
 
@@ -4274,6 +4285,7 @@ internal class BuilderToolsRuntime(
                     ensureAvailable(player)
                     if (building.volume > config.maxScanVolume) throw BuilderUserFailure("errors.selection-too-large")
                     if (data.playerCreated) books.verifySchematic(data, building)
+                    else systemBuildBookCatalog?.observeBlockCount(requireNotNull(definition).buildingId, building.blockCount)
                     diagnostic.outcome("loaded", "schematic_loaded")
                     ready(building)
                 } catch (failure: BuilderUserFailure) {
@@ -4438,15 +4450,12 @@ internal class BuilderToolsRuntime(
             data
         } else {
             val definition = systemBuildBookResolver(data) ?: throw BuilderUserFailure("book.invalid")
-            data.copy(
-                title = definition.title,
-                systemMaterialsIncluded = definition.materialsIncluded,
-                blockCount = building.blockCount,
-                playerMaterials = emptyList(),
-            ).validated()
+            data.canonicalSystemBook(definition, building.blockCount)
         }
-        if (canonical == data) return item to data
-        val updated = BuildBookCodec.update(item, canonical)
+        // The selector captures its exact source stack. Upgrade even a correctly measured old
+        // tooltip before that capture so a queued inventory pass cannot invalidate the selection.
+        if (data.playerCreated) return item to data
+        val updated = BuildBookCodec.refreshTooltip(item, data, canonical) ?: return item to data
         player.inventory.setItem(slot, updated)
         return updated to canonical
     }
@@ -4479,6 +4488,37 @@ internal class BuilderToolsRuntime(
     @EventHandler(priority = EventPriority.LOWEST)
     fun onJoin(event: PlayerJoinEvent) {
         if (!playerRecoveries.onPlayerAvailable(event.player)) books.onPlayerAvailable(event.player)
+        checkBookVolumesLater(event.player)
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    fun onBookSlotChange(event: PlayerInventorySlotChangeEvent) {
+        if (event.newItemStack.type == Material.BOOK) checkBookVolumesLater(event.player)
+    }
+
+    /** One inventory pass after a batch of slot events. Never touch a transaction's source stack. */
+    private fun checkBookVolumesLater(player: Player, delay: Long = 1L) {
+        val id = player.uniqueId
+        if (closed || !pendingVolumeChecks.add(id)) return
+        if (taskScope.runLater(delay) {
+            pendingVolumeChecks.remove(id)
+            val current = Bukkit.getPlayer(id)?.takeIf(Player::isOnline) ?: return@runLater
+            if (closed || recovering || constructionRecovering || recoveryBlocked || books.health().recoveryBlocked) return@runLater
+            if (playerRecoveries.contains(id) || operationLocks.isPlayerLocked(id) || id in constructionStarts ||
+                bookRequests.contains(id) || books.usesInventorySource(id) ||
+                BuildingManager.pending(id) != null || previews.plan(id)?.kind == BuilderPlanKind.BUILD_BOOK
+            ) {
+                // Retry a coalesced check only while this player stays online. Never retain a stack.
+                checkBookVolumesLater(current, delay = 40L)
+                return@runLater
+            }
+            val inventory = current.inventory
+            for (slot in 0 until inventory.size) {
+                val item = inventory.getItem(slot) ?: continue
+                val replacement = BuildBookCodec.withCatalogVolume(item, systemBuildBookResolver) ?: continue
+                if (inventory.getItem(slot) == item) inventory.setItem(slot, replacement)
+            }
+        } == null) pendingVolumeChecks.remove(id)
     }
 
     @EventHandler(priority = EventPriority.MONITOR)

@@ -4,13 +4,13 @@ import ru.arc.paper.api.ArcSchematicIds
 
 import de.tr7zw.changeme.nbtapi.NBT
 import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import org.bukkit.Material
 import org.bukkit.NamespacedKey
 import org.bukkit.inventory.ItemStack
 import org.bukkit.inventory.meta.ItemMeta
 import org.bukkit.persistence.PersistentDataType
-import ru.arc.buildertools.BuilderCurrencyPresentation
-import ru.arc.buildertools.BuilderMoney
+import ru.arc.buildertools.BuilderBookAuctionTokenCodec
 import ru.arc.buildertools.BuilderToolsConfiguration
 import ru.arc.config.Config
 import ru.arc.config.ConfigManager
@@ -203,6 +203,14 @@ data class BuildBookData(
     }
 }
 
+internal fun BuildBookData.canonicalSystemBook(definition: SystemBuildBookDefinition, count: Int): BuildBookData =
+    copy(
+        title = definition.title,
+        systemMaterialsIncluded = definition.materialsIncluded,
+        blockCount = count,
+        playerMaterials = emptyList(),
+    ).validated()
+
 object BuildBookSettings {
     private const val CONFIG_FILE = "auto-build.yml"
     private val config: Config get() = BuilderToolsConfiguration.autoBuild()
@@ -263,24 +271,13 @@ object BuildBookSettings {
             "Build-book tooltip style is invalid"
         }
         REQUIRED_SCALARS.forEach { path -> require(source.stringOrNull(path) != null) { "Missing build-book text '$path'" } }
+        BuildBookLore.validate(source)
         REQUIRED_LISTS.forEach { path -> require(source.stringListOrNull(path)?.isNotEmpty() == true) { "Missing build-book lore '$path'" } }
     }
 
     private val REQUIRED_SCALARS = setOf(
         "build-book.display-name",
         "build-book.tooltip-style",
-        "build-book.states.delivery-pending",
-        "build-book.states.active",
-        "build-book.states.draft",
-        "build-book.states.system",
-        "build-book.price.draft",
-        "build-book.price.system",
-        "build-book.player-materials.draft",
-        "build-book.player-materials.included",
-        "build-book.player-materials.system-required",
-        "build-book.player-materials.heading",
-        "build-book.player-materials.row",
-        "build-book.player-materials.more",
         "build-book.received",
         "build-book.editor.title",
         "build-book.editor.invalid",
@@ -295,10 +292,9 @@ object BuildBookSettings {
         "build-book.editor.rotation.name",
         "build-book.editor.reset.name",
         "build-book.editor.copy.name",
-    )
+    ) + BuildBookLore.keys
+
     private val REQUIRED_LISTS = setOf(
-        "build-book.lore",
-        "build-book.footer",
         "build-book.editor.overview.lore",
         "build-book.editor.axis-x.lore",
         "build-book.editor.axis-y.lore",
@@ -358,8 +354,9 @@ object BuildBookCodec {
     fun read(item: ItemStack): BuildBookData? {
         if (item.type != Material.BOOK) return null
         val pdc = item.itemMeta?.persistentDataContainer ?: return null
-        val buildingId = pdc.get(buildingKey, PersistentDataType.STRING)
-        if (buildingId != null) {
+        if (pdc.has(buildingKey)) {
+            if (!pdc.has(buildingKey, PersistentDataType.STRING) || !pdc.has(schemaKey, PersistentDataType.INTEGER)) return null
+            val buildingId = pdc.get(buildingKey, PersistentDataType.STRING) ?: return null
             val schema = pdc.get(schemaKey, PersistentDataType.INTEGER) ?: return null
             if (schema !in 1..SCHEMA_VERSION) return null
             return runCatching {
@@ -443,6 +440,75 @@ object BuildBookCodec {
 
     fun matches(item: ItemStack, expected: BuildBookData): Boolean = read(item) == expected
 
+    /**
+     * The old system item can lack a volume altogether. Personal books already carry a verified
+     * count, so they never consult the catalogue or change identity during a tooltip upgrade.
+     */
+    internal fun withCatalogVolume(
+        item: ItemStack,
+        resolve: (BuildBookData) -> SystemBuildBookDefinition?,
+    ): ItemStack? {
+        if (item.type != Material.BOOK || !item.hasItemMeta()) return null
+        val data = read(item) ?: return null
+        if (data.deliveryPending || BuilderBookAuctionTokenCodec.isTagged(item)) return null
+        if (data.playerCreated) {
+            if ((!data.draft && !data.available) || data.blockCount == null) return null
+            return refreshTooltip(item, data, data)
+        }
+        val definition = resolve(data) ?: return null
+        val count = definition.blockCount ?: return null
+        return refreshTooltip(item, data, data.canonicalSystemBook(definition, count))
+    }
+
+    /** The inventory pass and a successful right click must agree, even through an old alias. */
+    internal fun refreshTooltip(item: ItemStack, previous: BuildBookData, data: BuildBookData): ItemStack? {
+        val meta = item.itemMeta
+        val lore = meta.lore().orEmpty()
+        val legacy = BuildBookLore.legacyRange(lore)
+        val config = BuilderToolsConfiguration.autoBuild()
+        val alternateControl = BuildBookLore.obsoletePlacement(config, lore)
+        if (previous.playerCreated && legacy == null && alternateControl < 0) return null
+        val plain = PlainTextComponentSerializer.plainText()
+        val blocks = data.blockCount ?: return null
+        val volume = BuildBookLore.volume(config, blocks)
+        val expected = plain.serialize(volume)
+        val prefix = expected.substringBefore(blocks.toString())
+        val row = lore.indexOfFirst { plain.serialize(it).startsWith(prefix) }
+        val matches = lore.getOrNull(row)?.let(plain::serialize) == expected
+        if (previous == data && matches && legacy == null && alternateControl < 0) return null
+        val display = meta.displayName()?.let(plain::serialize)
+        val vanillaName = display == null || display == BuildBookItems.compactTitle(previous.title)
+        val converted = !meta.persistentDataContainer.has(buildingKey, PersistentDataType.STRING)
+        return item.clone().also { repaired ->
+            if (previous != data || converted) write(repaired, data)
+            repaired.editMeta { target ->
+                if (lore.isEmpty() || converted) {
+                    val originalName = target.displayName()
+                    @Suppress("DEPRECATION")
+                    val originalModel = target.hasCustomModelData()
+                    if (originalModel) target.lore(BuildBookLore.render(config, data))
+                    else BuildBookItems.applyAppearance(target, data, config = config)
+                    if (!vanillaName) target.displayName(originalName)
+                }
+                if (vanillaName) BuildBookItems.applyTitle(target, data.title, config)
+                if (legacy != null) {
+                    target.lore(lore.take(legacy.first) + BuildBookLore.render(config, data) + lore.drop(legacy.last + 1))
+                } else if (lore.isNotEmpty()) {
+                    // Unknown extra rows belong to other plugins or the player. Replace only known lines.
+                    target.lore(lore.toMutableList().apply {
+                        if (alternateControl in indices) set(alternateControl, BuildBookLore.placement(config))
+                        if (!matches && !data.playerCreated) {
+                            if (row in indices) set(row, volume) else add(1, volume)
+                        }
+                        if (previous.systemMaterialsIncluded != data.systemMaterialsIncluded) {
+                            BuildBookLore.updatePolicy(this, config, data.systemMaterialsIncluded == true)
+                        }
+                    })
+                }
+            }
+        }
+    }
+
     private fun readLegacy(item: ItemStack): BuildBookData? = runCatching {
         NBT.get<BuildBookData?>(item) { nbt ->
             val buildingId = nbt.getString("arc:building_key").takeIf(String::isNotBlank) ?: return@get null
@@ -474,7 +540,6 @@ object BuildBookCodec {
 }
 
 object BuildBookItems {
-    private const val MAX_VISIBLE_PLAYER_MATERIALS = 6
     internal fun compactTitle(title: String, maximumCodePoints: Int = 28): String {
         require(maximumCodePoints > 0) { "Build-book display title limit must be positive" }
         if (title.codePointCount(0, title.length) <= maximumCodePoints) return title
@@ -499,92 +564,17 @@ object BuildBookItems {
         modelId: Int = BuildBookSettings.customModelData(data),
         config: Config = BuilderToolsConfiguration.autoBuild(),
     ) {
-        strip(
-            config.component("build-book.display-name", "<#d48763><bold><name>") {
-                tag("name", Component.text(compactTitle(data.title)))
-            },
-        )?.let(meta::displayName)
-        val commonLore = config.componentList("build-book.lore") {
-            tag("name", Component.text(data.title))
-            tag("rotation", Component.text(data.transform.rotation))
-            tag("offset_x", Component.text(data.transform.offsetX))
-            tag("offset_y", Component.text(data.transform.offsetY))
-            tag("offset_z", Component.text(data.transform.offsetZ))
-            tag("blocks", Component.text((data.blockCount ?: "?").toString()))
-            tag("creator", Component.text(data.creatorName ?: "RusCrafting"))
-            tag(
-                "state",
-                config.component(
-                    when {
-                        data.deliveryPending -> "build-book.states.delivery-pending"
-                        data.registered -> "build-book.states.active"
-                        data.draft -> "build-book.states.draft"
-                        else -> "build-book.states.system"
-                    },
-                    "<#e6fff3>Готова",
-                ),
-            )
-            tag(
-                "price",
-                data.issuePriceMinor?.let { priceMinor ->
-                    BuilderCurrencyPresentation.amountWithCoin(
-                        Component.text(BuilderMoney.decimal(priceMinor).toPlainString()),
-                    )
-                } ?: config.component(
-                    if (data.draft) "build-book.price.draft" else "build-book.price.system",
-                    "<#969696>Недоступно",
-                ),
-            )
-            tag("instance", Component.text(data.instanceId?.toString()?.take(8) ?: "после активации"))
-        }.mapNotNull(::strip)
-        val footer = config.componentList("build-book.footer").mapNotNull(::strip)
-        val selectorLore = if (data.selectableBuildingIds.isEmpty()) emptyList() else
-            config.componentList("build-book.selector-lore") {
-                tag("name", Component.text(data.title))
-                tag("count", Component.text(data.selectableBuildingIds.size))
-            }.mapNotNull(::strip)
-        meta.lore(commonLore + playerMaterialLore(config, data) + selectorLore + footer)
+        val lore = BuildBookLore.render(config, data)
+        applyTitle(meta, data.title, config)
+        meta.lore(lore)
         @Suppress("DEPRECATION")
         meta.setCustomModelData(modelId.takeIf { it > 0 })
         meta.tooltipStyle = BuildBookSettings.tooltipStyle
     }
 
-    private fun playerMaterialLore(config: Config, data: BuildBookData): List<Component> {
-        if (data.draft) {
-            return listOfNotNull(strip(config.component("build-book.player-materials.draft", "<#8c8c8c>Материалы: <#ffb142>после расчёта цены")))
-        }
-        if (!data.playerCreated && data.systemMaterialsIncluded != true) {
-            return listOfNotNull(
-                strip(
-                    config.component(
-                        "build-book.player-materials.system-required",
-                        "<#8c8c8c>Материалы: <#ffb142>понадобятся во время строительства",
-                    ),
-                ),
-            )
-        }
-        if (data.playerMaterials.isEmpty()) {
-            return listOfNotNull(
-                strip(config.component("build-book.player-materials.included", "<#8c8c8c>Материалы: <#2bba43>включены в стоимость")),
-            )
-        }
-        val visible = data.playerMaterials.take(MAX_VISIBLE_PLAYER_MATERIALS)
-        return buildList {
-            strip(config.component("build-book.player-materials.heading", "<#ffb142>Принести с собой"))?.let(::add)
-            visible.forEach { requirement ->
-                strip(
-                    config.component("build-book.player-materials.row", "<#8c8c8c>   <#e6fff3><amount>× <material>") {
-                        tag("amount", Component.text(requirement.amount))
-                        tag("material", Component.translatable(requirement.material.translationKey()))
-                    },
-                )?.let(::add)
-            }
-            val hidden = data.playerMaterials.size - visible.size
-            if (hidden > 0) {
-                strip(config.component("build-book.player-materials.more", "<#8c8c8c>   <#969696>И ещё <count> видов") {
-                    tag("count", Component.text(hidden))
-                })?.let(::add)
-            }
-        }
+    internal fun applyTitle(meta: ItemMeta, title: String, config: Config) {
+        strip(config.component("build-book.display-name", "<#ffd37a><bold><name>") {
+            tag("name", Component.text(compactTitle(title)))
+        })?.let(meta::displayName)
     }
 }

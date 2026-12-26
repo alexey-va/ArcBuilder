@@ -19,7 +19,7 @@ class BuilderBookInventoryLocatorMockBukkitTest : FunSpec({
             val plugin = paper.loadPlugin<ArcBuilderPlugin>()
             BuilderToolsModule.shutdown()
             val player = paper.addPlayer("InventoryBookOwner")
-            val expected = BuildBookData("house.schem", "Дом")
+            val expected = BuildBookData("house.schem", "Дом", blockCount = 7)
             player.inventory.heldItemSlot = 0
             player.inventory.setItem(0, ItemStack(Material.STONE))
             player.inventory.setItem(8, BuildBookItems.create(expected))

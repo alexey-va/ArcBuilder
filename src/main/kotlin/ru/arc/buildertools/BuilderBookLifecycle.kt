@@ -108,6 +108,10 @@ internal class BuilderBookLifecycle(
     private val schematicRequests = BuilderBookRequests(taskScope)
     private val quoteRequests = BuilderBookRequests(taskScope)
     val pendingSchematicRequests: Int get() = schematicRequests.size + quoteRequests.size
+
+    fun usesInventorySource(playerId: UUID): Boolean =
+        schematicRequests.contains(playerId) || quoteRequests.contains(playerId) ||
+            (pendingMints[playerId]?.expiresAtMillis ?: 0L) > System.currentTimeMillis()
     private val debugLine = StructuredDebugLine("ARC_BUILDER_TOOLS")
     private val drafts = BuilderDraftLifecycle(
         config = config,

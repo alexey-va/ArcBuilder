@@ -177,6 +177,7 @@ class BuilderAuctionHookTest : TestBase() {
     private fun lot(id: Int, token: BuilderBookAuctionToken, status: ItemStatus): AuctionItem {
         val data = BuildBookData(
             buildingId = "auction-test.schem",
+            blockCount = 24,
             title = "Дом",
             playerCreated = true,
             creatorId = UUID.randomUUID(),

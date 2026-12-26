@@ -7,7 +7,7 @@ plugin map remains in `ARCHITECTURE.md`.
 
 | Concern | Owner |
 | --- | --- |
-| Item PDC, display name, lore and tooltip style | `BuildBook.kt`, `modules/auto-build.yml` |
+| Item PDC, display name, lore and tooltip style | `BuildBook.kt`, `BuildBookLore.kt`, `modules/auto-build.yml` |
 | Right-click state machine and preview handoff | `BuilderBookInteractionPolicy.kt`, `BuilderToolsRuntime.kt` |
 | Position, rotation and visible model | `BuildingManager`, `ConstructionSite`, the display renderer |
 | Player-authored activation and copying | `BuilderBookLifecycle.kt` and mint coordinators |
@@ -19,16 +19,18 @@ plugin map remains in `ARCHITECTURE.md`.
 
 - Right-click a block: open or move exactly one book preview. If a prepared
   build plan exists, discard that plan before opening the new preview.
-- Right-click air with the exact preview open: close the block preview and
-  prepare the confirmation plan.
-- Right-click air again with that book's plan prepared: keep the same plan,
-  repeat its chat summary, and show the confirmation title. Never create a
-  second plan or an ownerless block preview.
-- Right-click air without a matching preview or plan: explain that a block
-  preview is required.
-- Sneak-right-click: open book settings. Only the authoritative blueprint
-  author sees the copy button; ownership is revalidated when the paid copy is
-  confirmed.
+- With world controls enabled, look toward the nearby preview to see the
+  movement arrows and the other placement controls. Use the green button to
+  proceed. A draft displays its activation price before accepting payment.
+- With world controls disabled, right-click the glowing plaque to open the
+  placement menu. The command `/builder book menu` also opens this menu.
+  A right click in empty air away from controls does nothing.
+- Sneak-right-click a block to choose a project on a selector book or to open
+  settings on an ordinary book. Only the authoritative blueprint author can
+  issue paid copies. Ownership is revalidated at confirmation.
+- The item uses `arc.ui.control.rmb` and `arc.ui.control.shift`. Only authored
+  action lines have icons. Without the pack the client uses their plain text
+  fallbacks. A pending delivery offers no actions.
 
 The invariant is one active book surface per player: block preview, prepared
 plan, or neither. A transition must clean up the surface it leaves.
@@ -43,19 +45,27 @@ not a construction charge. Construction never withdraws money. Ordinary
 projects consume only the physical book at start and wait persistently for
 each later material or nearby permitted output slot.
 
-System entries default to `materials-included: true`: the server supplies the
-construction materials and the player spends only the physical book. Every
-current catalogue entry uses this policy, including all starter choices.
-An explicit `false` remains an operator override; player-authored books retain
-their own paid/player-supplied material contract.
+System entries default to `materials-included: true`. The starter houses
+include their materials. Entries that set the flag to false can accept
+materials in batches during construction in Survival. Creative skips material
+costs. Both modes consume the physical book at the start of construction.
 
-Issued books contain the selected schematic's full cell count minus barrier
-markers (air is included). Issuance retains each loaded clipboard in
-`BuildingManager`; the count is cached with that Building. Switching the house
-recomputes its displayed count, and normal interaction refreshes older system
-books from the current catalogue. This is schematic volume, not an estimate of
-how many blocks differ at a particular world location. Existing construction
-journals retain their immutable material steps.
+The displayed volume is the schematic cell count including air, excluding
+barrier states and structure voids. Zero is a valid measured result. Store
+each system project's non-negative integer in the catalogue's `block-count`.
+Synchronous grants use that value immediately, even for the first book after
+a restart. An unmeasured project cannot be issued. No late item is scheduled
+after a failed grant since reward commands check inventory synchronously.
+
+A successful preview or selector load uses the measured volume of the chosen
+snapshot. A changed count overrides this catalogue generation's cached value
+under the canonical ID, including all aliases. Recalculate the durable entry
+when replacing a file. Inventory admission, joins and slot changes coalesce
+into a deferred pass that re-reads current slots and waits out active
+construction, quotes and previews. Only recognized old descriptions are
+restyled. Personal books keep their verified data and skip catalogue lookup.
+Pending deliveries and auction items stay untouched. Construction journals
+retain their immutable material steps.
 
 A reviewed system entry may also set `container-loot-table` to a vanilla
 namespaced loot table. Only ordinary chest steps carrying that exact catalogue
@@ -87,7 +97,7 @@ ArcBuilder opens that explicit root through the `ArcSchematicService` registered
 by ArcCore. Every file lookup, verified load and native rotation/mirror is
 asynchronous, including cache hits and book previews. The catalogue reads only
 its YAML metadata; startup and reload do not decode, hash or preload the library.
-Only the chosen option is loaded for selector changes and system-book issuance.
+Only the chosen option is loaded for a preview or a selector change.
 Arc Core owns the bounded expiring cache; ArcBuilder keeps a snapshot only while
 its request, preview or plan needs it. Missing WorldEdit/provider service refuses
 the requested book operation without falling back to synchronous file loading.
@@ -114,10 +124,12 @@ world state still exactly matches the committed block state. This bounded pass
 never changes unfinished journal steps or replays broad neighbor physics. It is
 best effort across shutdown and does not create a second durable repair queue.
 
-The reviewed catalogue pins every system schematic by SHA-256. After a
-deliberate schematic edit, update the file and its catalogue hash together.
-The maintenance task shifts the Sponge placement offset without rewriting
-blocks or block-entity coordinates:
+After a deliberate system schematic edit, run
+`python3 scripts/location-atelier/system-book-counts.py update --profile classic_survival <building-id>`
+in the operations checkout with the edited schematic. Verify both catalogues
+and refresh the bundled entry when present. Personal blueprints retain their
+immutable hashes. The following maintenance task shifts only the Sponge
+placement offset and leaves blocks and block-entity coordinates in place.
 
 ```bash
 ./gradlew rebaseSchematicOrigin \
@@ -165,8 +177,8 @@ for a player named `Give`. In-game `give` is a keyword when followed by argument
 a single `give` remains a self-issued catalogue ID. Other manually entered
 recipient-first player commands remain accepted. Command blocks cannot issue books.
 
-Issuance immediately writes the canonical catalogue path, title and material
-policy into the book without loading schematic geometry or storing a digest.
+Issuance immediately writes the canonical catalogue path, title, measured
+volume and material policy into the book without loading schematic geometry.
 Legacy catalogue aliases resolve to that same canonical ID. The schematic is
 loaded asynchronously on first preview through ArcCore's shared service.
 An in-game issuer sees the delivered title and recipient or a localized refusal;

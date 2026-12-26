@@ -6,6 +6,7 @@ import org.snakeyaml.engine.v2.nodes.MappingNode
 import org.snakeyaml.engine.v2.nodes.Node
 import org.snakeyaml.engine.v2.nodes.ScalarNode
 import org.snakeyaml.engine.v2.nodes.SequenceNode
+import ru.arc.autobuild.BuildBookLore
 import ru.arc.autobuild.BuildBookSettings
 import ru.arc.autobuild.BuilderStoragePaths
 import ru.arc.autobuild.SystemBuildBookCatalog
@@ -143,7 +144,7 @@ internal object BuilderToolsReloadPreflight {
         afterCapture()
         val booksText = requireNotNull(sources.open(systemBooksPath)) { "system-build-books.yml is missing" }
             .reader(Charsets.UTF_8).use { it.readText() }
-        val booksMapping = requireYamlMapping(booksText, "system-build-books.yml")
+        val booksMapping = requireYamlMapping(booksText, "system-build-books.yml", SystemBuildBookCatalog.MAX_CATALOG_BYTES)
         val stagingRoot = Files.createTempDirectory(dataRoot, ".builder-reload-")
         return try {
             val modules = Files.createDirectories(stagingRoot.resolve(ConfigManager.MODULE_YAML_DIR))
@@ -220,9 +221,13 @@ internal object BuilderToolsReloadPreflight {
         else -> error("Unsupported YAML value in $path")
     }
 
-    private fun requireYamlMapping(content: String, label: String): MappingNode {
+    private fun requireYamlMapping(content: String, label: String, codePointLimit: Int? = null): MappingNode {
         // SnakeYAML Engine 3.0.1 can overrun its reader buffer at a split surrogate pair.
-        val settings = LoadSettings.builder().setBufferSize(maxOf(1024, content.length + 1)).build()
+        val settings = LoadSettings.builder().setBufferSize(maxOf(1024, content.length + 1)).apply {
+            // The input snapshot already enforces a byte limit. Use the same bound for the
+            // catalogue's structural pass, before Bukkit validates its individual entries.
+            if (codePointLimit != null) setCodePointLimit(codePointLimit)
+        }.build()
         val document = Compose(settings).composeString(content).orElse(null)
         require(document is MappingNode) { "$label must contain a YAML mapping" }
         fun validateKeys(node: Node, depth: Int = 0) {
@@ -463,8 +468,6 @@ internal object BuilderToolsReloadPreflight {
         "build-book.player-copy.draft-custom-model-data" to YamlValueType.INT,
         "build-book.player-copy.active-custom-model-data" to YamlValueType.INT,
         "build-book.player-copy.active-custom-model-data-pool" to YamlValueType.STRING_LIST,
-        "build-book.lore" to YamlValueType.STRING_LIST,
-        "build-book.footer" to YamlValueType.STRING_LIST,
         "build-book.editor.overview.lore" to YamlValueType.STRING_LIST,
         "build-book.editor.axis-x.lore" to YamlValueType.STRING_LIST,
         "build-book.editor.axis-y.lore" to YamlValueType.STRING_LIST,
@@ -475,7 +478,7 @@ internal object BuilderToolsReloadPreflight {
         "build-book.editor.preview-inactive.lore" to YamlValueType.STRING_LIST,
         "build-book.editor.preview-book-mismatch.lore" to YamlValueType.STRING_LIST,
         "build-book.editor.preview-protection-denied.lore" to YamlValueType.STRING_LIST,
-    )
+    ) + BuildBookLore.keys.associateWith { YamlValueType.STRING }
 }
 
 internal class BuilderToolsConfigPublicationException(

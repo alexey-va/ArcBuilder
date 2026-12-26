@@ -16,6 +16,42 @@ class SystemBuildBookCatalogTest : FunSpec({
     fun config(root: java.nio.file.Path, body: String): java.nio.file.Path =
         root.resolve("system-build-books.yml").also { Files.writeString(it, body.trimIndent()) }
 
+    test("measured volumes are shared across aliases, corrected on load and reset by publication") {
+        val yaml = """
+            books:
+              - building-id: players/viking
+                aliases: [viking.schem]
+                title: Дом
+                player-enabled: true
+                block-count: 599
+        """.trimIndent()
+        val catalog = SystemBuildBookCatalog.parse(yaml)
+        val alias = BuildBookData("viking.schem", "Дом")
+        val canonical = alias.copy(buildingId = "players/viking")
+        catalog.resolve(alias)?.blockCount shouldBe 599
+        catalog.observeBlockCount(canonical.buildingId, 5182)
+        catalog.resolve(alias)?.blockCount shouldBe 5182
+        catalog.resolve(canonical)?.blockCount shouldBe 5182
+        catalog.observeBlockCount(alias.buildingId, 0)
+        catalog.resolve(canonical)?.blockCount shouldBe 0
+        catalog.observeBlockCount(canonical.buildingId, 599)
+        catalog.resolve(alias)?.blockCount shouldBe 599
+        SystemBuildBookCatalog.parse(yaml.replace("599", "819")).resolve(alias)?.blockCount shouldBe 819
+        listOf("-1", "null", "23.5", "false", "'9'", "2147483648").forEach { invalid ->
+            shouldThrow<IllegalArgumentException> { SystemBuildBookCatalog.parse(yaml.replace("599", invalid)) }
+        }
+    }
+
+    test("bundled catalogue ships verified volumes even before the first schematic is opened") {
+        val text = checkNotNull(SystemBuildBookCatalog::class.java.getResourceAsStream("/modules/system-build-books.yml"))
+            .bufferedReader().use { it.readText() }
+        val catalogue = SystemBuildBookCatalog.parse(text)
+        catalogue.enabledBuildingIds.forEach { id ->
+            checkNotNull(catalogue.resolve(BuildBookData(id, "Book"))?.blockCount)
+        }
+        catalogue.resolve(BuildBookData("viking.schem", "Дом"))?.blockCount shouldBe 599
+    }
+
     test("full building library loads only metadata beyond the generic YAML size limit") {
         val root = Files.createTempDirectory("arc-builder-large-system-books-")
         val schematicsRoot = root.resolve("schematics-not-present")
@@ -26,6 +62,7 @@ class SystemBuildBookCatalogTest : FunSpec({
             repeat(entryCount) { index ->
                 appendLine("  - building-id: ${buildingId(index)}")
                 appendLine("    title: Дом поселения $index")
+                appendLine("    block-count: $index")
                 appendLine("    sha256: ${"a".repeat(64)}")
                 appendLine("    player-enabled: true")
                 appendLine("    starter-enabled: false")
@@ -37,6 +74,7 @@ class SystemBuildBookCatalogTest : FunSpec({
         val catalog = SystemBuildBookCatalog.load(config(root, body), schematicsRoot)
 
         catalog.enabledBuildingIds.size shouldBe entryCount
+        catalog.resolve(BuildBookData(buildingId(entryCount - 1), "Last"))?.blockCount shouldBe 16_383
         catalog.starterBuildingIds shouldBe emptyList()
         catalog.resolve(BuildBookData(buildingId(0), "First"))?.title shouldBe "Дом поселения 0"
         catalog.resolve(BuildBookData(buildingId(entryCount - 1), "Last"))?.title shouldBe "Дом поселения ${entryCount - 1}"

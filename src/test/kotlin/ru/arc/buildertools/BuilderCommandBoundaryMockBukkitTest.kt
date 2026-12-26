@@ -118,7 +118,7 @@ class BuilderCommandBoundaryMockBukkitTest : FunSpec({
             val player = fixture.player("BookPanelInput")
             fixture.grant(player, "arcbuild.book.use")
             val behind = fixture.allowed.getBlockAt(0, 64, 0).also { it.type = Material.STONE }
-            player.inventory.setItemInMainHand(BuildBookItems.create(BuildBookData("atelier-house.schem", "Book panel")))
+            player.inventory.setItemInMainHand(BuildBookItems.create(BuildBookData("atelier-house.schem", "Book panel", blockCount = 1)))
             val presentationField = BuilderToolsRuntime::class.java.getDeclaredField("bookPreviewPresentation")
                 .apply { isAccessible = true }
             val original = presentationField.get(fixture.runtime)

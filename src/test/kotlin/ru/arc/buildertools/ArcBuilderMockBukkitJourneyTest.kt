@@ -4,6 +4,7 @@ import com.github.retrooper.packetevents.PacketEvents
 import com.github.retrooper.packetevents.PacketEventsAPI
 import com.destroystokyo.paper.event.brigadier.AsyncPlayerSendSuggestionsEvent
 import com.mojang.brigadier.suggestion.SuggestionsBuilder
+import io.papermc.paper.event.player.PlayerInventorySlotChangeEvent
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.ints.shouldBeGreaterThan
@@ -53,9 +54,9 @@ import org.bukkit.plugin.ServicePriority
 import org.bukkit.loot.LootTable
 import org.opentest4j.TestAbortedException
 import ru.arc.autobuild.ConstructionSite
+import ru.arc.autobuild.BuildBookItems
 import ru.arc.autobuild.BuildBookCodec
 import ru.arc.autobuild.BuildBookData
-import ru.arc.autobuild.BuildBookItems
 import ru.arc.autobuild.Building
 import ru.arc.autobuild.schematicTestBuilding
 import ru.arc.autobuild.BuildingManager
@@ -76,6 +77,10 @@ import java.time.Duration
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
+
+// These journeys deliberately start with already issued, pre-volume items.
+private fun legacySystemBook(data: BuildBookData): ItemStack =
+    ItemStack(Material.BOOK).also { BuildBookCodec.write(it, data) }
 
 /**
  * Full player journeys through the real plugin, command executor, Bukkit events,
@@ -531,13 +536,65 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
         }
     }
 
+    test("a replacement seen in preview is reused after closing for aliases, inventory and subsequent grants") {
+        strictMockBukkit(open = { ArcBuilderJourney.open(systemResolver = null) }) { journey ->
+            val player = journey.builder("BookCache", GameMode.CREATIVE)
+            val catalog = checkNotNull(BuilderToolsConfiguration.current(journey.plugin.dataPath).systemBooks)
+            val original = BuildBookData("viking.schem", "Стартовый дом", blockCount = 599, systemMaterialsIncluded = true)
+            checkNotNull(catalog.resolve(original)).blockCount shouldBe 599
+            val measured = schematicTestBuilding("players/viking", listOf("minecraft:stone", "minecraft:air", "minecraft:barrier"))
+            journey.addBuilding(measured)
+            player.inventory.setItemInMainHand(BuildBookItems.create(original))
+            journey.rightClickBook(player, Action.RIGHT_CLICK_BLOCK, journey.world.getBlockAt(5, 64, 5))
+            journey.paper.performTicks(3)
+            journey.renderer.hasBook(player.uniqueId) shouldBe true
+            val stale = BuildBookItems.create(original)
+            player.inventory.setItem(12, stale)
+            journey.bookEnteredInventory(player, stale)
+            journey.paper.performTicks(3)
+            BuildBookCodec.read(checkNotNull(player.inventory.getItem(12)))?.blockCount shouldBe 599
+            BuildingManager.closePreview(player.uniqueId) shouldBe true
+            journey.paper.performTicks(45)
+            BuildBookCodec.read(checkNotNull(player.inventory.getItem(12))) shouldBe original.copy(blockCount = 2)
+            BuildBookCodec.read(player.inventory.itemInMainHand) shouldBe original.copy(blockCount = 2)
+            for (id in listOf("players/viking", "viking.schem")) {
+                val definition = checkNotNull(catalog.resolve(original.copy(buildingId = id)))
+                BuilderSystemBookIssuer.data(definition).blockCount shouldBe 2
+            }
+        }
+    }
+
+    test("slot changes repair a moved stack without opening the schematic or replacing the old slot") {
+        val definition = SystemBuildBookDefinition("players/viking", "Дом", true, true, blockCount = 599)
+        strictMockBukkit(open = { ArcBuilderJourney.open(
+            systemResolver = { data -> definition.takeIf { data.buildingId == "viking.schem" } },
+            schematicLoader = { _, _ -> error("Inventory repair must only read the catalogue") },
+        ) }) { journey ->
+            val player = journey.builder("BookRestore", GameMode.SURVIVAL)
+            journey.paper.performTicks(3)
+            val old = BuildBookData("viking.schem", "Дом", cooldownSeconds = 12L, systemMaterialsIncluded = true)
+            val stack = legacySystemBook(old).apply { amount = 3 }
+            player.inventory.setItem(2, stack)
+            repeat(2) { journey.bookEnteredInventory(player, stack) }
+            player.inventory.setItem(2, ItemStack(Material.DIAMOND))
+            player.inventory.setItem(12, stack)
+            journey.paper.performTicks(3)
+            player.inventory.getItem(2)?.type shouldBe Material.DIAMOND
+            val repaired = checkNotNull(player.inventory.getItem(12))
+            repaired.amount shouldBe 3
+            BuildBookCodec.read(repaired) shouldBe old.copy(blockCount = 599)
+            checkNotNull(repaired.itemMeta.lore()).map(PlainTextComponentSerializer.plainText()::serialize)
+                .count { it == "Объём: 599 блоков" } shouldBe 1
+        }
+    }
+
     test("deferred click preserves original facing and action with identical books in two slots") {
         val definition = SystemBuildBookDefinition("civs/house", "House", true, true)
         val loading = java.util.concurrent.CompletableFuture<Building>()
         strictMockBukkit(open = { ArcBuilderJourney.open(systemResolver = { definition }, schematicLoader = { _, _ -> loading }) }) { journey ->
             val player = journey.builder("DelayedBook", GameMode.CREATIVE)
             player.teleport(player.location.apply { yaw = -180f })
-            val book = BuildBookItems.create(BuildBookData(definition.buildingId, definition.title))
+            val book = legacySystemBook(BuildBookData(definition.buildingId, definition.title))
             player.inventory.setItem(0, book)
             player.inventory.setItem(1, book.clone())
             player.inventory.heldItemSlot = 0
@@ -568,7 +625,7 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
             val player = journey.builder("LegacyBook", GameMode.CREATIVE)
             val original = BuildBookData("viking.schem", "Viking",
                 contentSha256 = "a".repeat(64), schematicSha256 = "b".repeat(64))
-            player.inventory.setItemInMainHand(BuildBookItems.create(original))
+            player.inventory.setItemInMainHand(legacySystemBook(original))
             journey.rightClickBook(player, Action.RIGHT_CLICK_BLOCK, journey.world.getBlockAt(5, 64, 5))
             requests shouldBe listOf(definition.buildingId to null)
             BuildingManager.pending(player.uniqueId) shouldBe null
@@ -588,7 +645,7 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
         val building = Building(definition.buildingId, base.snapshot, library)
         strictMockBukkit(open = { ArcBuilderJourney.open(systemResolver = { definition }, schematicLoader = { _, _ -> java.util.concurrent.CompletableFuture.completedFuture(building) }) }) { journey ->
             val player = journey.builder("PendingTransform", GameMode.CREATIVE)
-            player.inventory.setItemInMainHand(BuildBookItems.create(BuildBookData(definition.buildingId, definition.title)))
+            player.inventory.setItemInMainHand(legacySystemBook(BuildBookData(definition.buildingId, definition.title)))
             journey.rightClickBook(player, Action.RIGHT_CLICK_BLOCK, journey.world.getBlockAt(5, 64, 5))
             checkNotNull(BuildingManager.pending(player.uniqueId)).transforming shouldBe true
             PlainTextComponentSerializer.plainText().serialize(checkNotNull(player.nextComponentMessage())) shouldContain "House"
@@ -609,7 +666,7 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
         val loading = java.util.concurrent.CompletableFuture<Building>()
         strictMockBukkit(open = { ArcBuilderJourney.open(systemResolver = { definition }, schematicLoader = { _, _ -> loading }) }) { journey ->
             val player = journey.builder("FailedBookLoad", GameMode.CREATIVE)
-            player.inventory.setItemInMainHand(BuildBookItems.create(BuildBookData(definition.buildingId, definition.title)))
+            player.inventory.setItemInMainHand(legacySystemBook(BuildBookData(definition.buildingId, definition.title)))
             journey.rightClickBook(player, Action.RIGHT_CLICK_BLOCK, journey.world.getBlockAt(5, 64, 5))
             player.nextComponentMessage() shouldBe null
 
@@ -630,7 +687,7 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
             val loading = java.util.concurrent.CompletableFuture<Building>()
             strictMockBukkit(open = { ArcBuilderJourney.open(systemResolver = { definition }, schematicLoader = { _, _ -> loading }) }) { journey ->
                 val player = journey.builder("CancelledLoad", GameMode.CREATIVE)
-                player.inventory.setItemInMainHand(BuildBookItems.create(BuildBookData(definition.buildingId, definition.title)))
+                player.inventory.setItemInMainHand(legacySystemBook(BuildBookData(definition.buildingId, definition.title)))
                 journey.rightClickBook(player, Action.RIGHT_CLICK_BLOCK, journey.world.getBlockAt(5, 64, 5))
                 player.performCommand(command) shouldBe true
                 loading.complete(schematicTestBuilding(definition.buildingId))
@@ -641,6 +698,44 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
         }
     }
 
+    test("a measured old selector upgrades before capturing the source and still accepts a second house") {
+        val definition = SystemBuildBookDefinition("civs/house", "Дом", true, true, blockCount = 1)
+        strictMockBukkit(open = { ArcBuilderJourney.open(systemResolver = { data ->
+            definition.copy(buildingId = data.buildingId, title = if (data.buildingId == "civs/tower") "Башня" else "Дом")
+        }) }) { journey ->
+            val owner = journey.builder("OldSelector", GameMode.CREATIVE)
+            val book = BuildBookItems.create(BuilderSystemBookIssuer.data(definition).copy(
+                selectableBuildingIds = listOf("civs/house", "civs/tower"),
+            ))
+            book.editMeta { meta ->
+                meta.lore(listOf(
+                    "Готова к строительству", "", "Объём: 1 блоков", "Автор: RusCrafting", "",
+                    "Цена новой копии: не копируется", "При строительстве: монеты не списываются",
+                    "Материалы: полностью включены", "", "Управление",
+                    "ПКМ по блоку — поставить или переставить предпросмотр",
+                    "ПКМ в воздух — подготовить план строительства", "Shift+ПКМ — открыть настройки",
+                ).map { Component.text(it) })
+            }
+            owner.inventory.setItemInMainHand(book)
+            owner.isSneaking = true
+            journey.rightClickBook(owner, Action.RIGHT_CLICK_BLOCK, journey.world.getBlockAt(5, 64, 5))
+            val current = owner.inventory.itemInMainHand
+            journey.bookEnteredInventory(owner, current)
+            journey.paper.performTicks(3)
+            owner.inventory.itemInMainHand shouldBe current
+            checkNotNull(current.itemMeta.lore()).map(PlainTextComponentSerializer.plainText()::serialize)
+                .count { it == "Объём: 1 блок" } shouldBe 1
+            journey.paper.callEvent(org.bukkit.event.inventory.InventoryClickEvent(owner.openInventory,
+                org.bukkit.event.inventory.InventoryType.SlotType.CONTAINER, 12,
+                org.bukkit.event.inventory.ClickType.LEFT, org.bukkit.event.inventory.InventoryAction.PICKUP_ALL))
+            journey.paper.performTicks(3)
+            val selected = checkNotNull(BuildBookCodec.read(owner.inventory.itemInMainHand))
+            selected.buildingId shouldBe "civs/tower"
+            selected.title shouldBe "Башня"
+            selected.blockCount shouldBe 1
+        }
+    }
+
     test("deferred sneak click opens its selector after the modifier is released") {
         val definition = SystemBuildBookDefinition("civs/house", "House", true, true)
         val loading = java.util.concurrent.CompletableFuture<Building>()
@@ -648,7 +743,7 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
             val player = journey.builder("DelayedSelector", GameMode.CREATIVE)
             val data = BuildBookData(definition.buildingId, definition.title,
                 selectableBuildingIds = listOf("civs/house", "civs/tower"))
-            player.inventory.setItemInMainHand(BuildBookItems.create(data))
+            player.inventory.setItemInMainHand(legacySystemBook(data))
             player.isSneaking = true
             journey.rightClickBook(player, Action.RIGHT_CLICK_BLOCK, journey.world.getBlockAt(5, 64, 5))
             player.isSneaking = false
@@ -676,7 +771,7 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
 
                 val player = journey.builder("AndesiteCarver", GameMode.CREATIVE)
                 player.teleport(player.location.apply { yaw = -180f })
-                val book = ru.arc.autobuild.BuildBookItems.create(
+                val book = legacySystemBook(
                     ru.arc.autobuild.BuildBookData(definition.buildingId, definition.buildingId),
                 )
                 player.inventory.setItemInMainHand(book)
@@ -702,7 +797,7 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
             journey.addBuilding(building)
             val player = journey.builder("HeartBuilder", GameMode.SURVIVAL)
             player.teleport(player.location.apply { yaw = -180f })
-            player.inventory.setItemInMainHand(BuildBookItems.create(BuildBookData(definition.buildingId, definition.title)))
+            player.inventory.setItemInMainHand(legacySystemBook(BuildBookData(definition.buildingId, definition.title)))
             val anchor = journey.world.getBlockAt(5, 64, 5).also { it.type = Material.DIRT }
 
             journey.rightClickBook(player, Action.RIGHT_CLICK_BLOCK, anchor)
@@ -750,7 +845,7 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
                 val player = journey.builder("DoorBookBuilder", GameMode.SURVIVAL)
                 player.teleport(player.location.apply { yaw = -180f })
                 player.inventory.setItemInMainHand(
-                    BuildBookItems.create(BuildBookData(definition.buildingId, definition.buildingId)),
+                    legacySystemBook(BuildBookData(definition.buildingId, definition.buildingId)),
                 )
                 val anchor = journey.world.getBlockAt(5, 64, 5)
                 journey.rightClickBook(player, Action.RIGHT_CLICK_BLOCK, anchor)
@@ -804,7 +899,7 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
                 val player = journey.builder("InstantBuilder", GameMode.SURVIVAL)
                 player.teleport(player.location.apply { yaw = -180f })
                 player.inventory.setItemInMainHand(
-                    BuildBookItems.create(BuildBookData(definition.buildingId, definition.buildingId)),
+                    legacySystemBook(BuildBookData(definition.buildingId, definition.buildingId)),
                 )
                 val anchor = journey.world.getBlockAt(5, 64, 5)
                 journey.rightClickBook(player, Action.RIGHT_CLICK_BLOCK, anchor)
@@ -888,7 +983,7 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
                 val player = journey.builder("StarterLootChest", GameMode.CREATIVE)
                 player.teleport(player.location.apply { yaw = -180f })
                 player.inventory.setItemInMainHand(
-                    ru.arc.autobuild.BuildBookItems.create(
+                    legacySystemBook(
                         ru.arc.autobuild.BuildBookData(definition.buildingId, definition.buildingId),
                     ),
                 )
@@ -2462,7 +2557,7 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
 
                 val player = journey.builder("StarterBook", GameMode.SURVIVAL)
                 player.teleport(player.location.apply { yaw = -180f })
-                val original = ru.arc.autobuild.BuildBookItems.create(
+                val original = legacySystemBook(
                     ru.arc.autobuild.BuildBookData("viking.schem", "viking.schem"),
                 )
                 player.inventory.setItemInMainHand(original)
@@ -2719,6 +2814,15 @@ private class ArcBuilderJourney private constructor(
         allowSystemFurniture: Boolean = false,
     ): BuilderBookPlacementResult = runtime.planBuildBookBlock(player, block, after, allowSystemLootContainer, allowSystemFurniture)
 
+    // MockBukkit's SimpleInventoryViewMock.convertSlot is not implemented. Paper uses it in
+    // the event constructor. Only the event is a fixture, the inventory and scheduler are real.
+    fun bookEnteredInventory(owner: Player, stack: ItemStack) {
+        runtime.onBookSlotChange(mockk<PlayerInventorySlotChangeEvent> {
+            every { player } returns owner
+            every { newItemStack } returns stack
+        })
+    }
+
     fun rightClickBook(player: Player, action: Action, block: org.bukkit.block.Block?) {
         paper.callEvent(
             PlayerInteractEvent(
@@ -2785,7 +2889,7 @@ private class ArcBuilderJourney private constructor(
         fun open(
             blocksPerTick: Int = 2,
             physicsUpdater: BuilderPhysicsUpdater = RecordingBuilderPhysicsUpdater(),
-            systemResolver: (ru.arc.autobuild.BuildBookData) -> SystemBuildBookDefinition? = { null },
+            systemResolver: ((ru.arc.autobuild.BuildBookData) -> SystemBuildBookDefinition?)? = { null },
             lootTableResolver: (NamespacedKey) -> LootTable? = Bukkit::getLootTable,
             lootTableAccess: BuilderLootTableAccess = PaperBuilderLootTableAccess,
             schematicLoader: ((String, String?) -> java.util.concurrent.CompletableFuture<Building>)? = null,
@@ -2820,6 +2924,12 @@ private class ArcBuilderJourney private constructor(
                     saveStrict()
                 }
                 BuilderToolsModule.shutdown()
+                if (systemResolver == null) {
+                    val prepared = BuilderToolsConfiguration.current(plugin.dataPath)
+                    BuilderToolsConfiguration.install(prepared.copy(systemBooks = ru.arc.autobuild.SystemBuildBookCatalog.parse(
+                        java.nio.file.Files.readString(plugin.dataPath.resolve("modules/system-build-books.yml")),
+                    )))
+                }
                 val renderer = RecordingBuilderDisplayRenderer()
                 val buildings = mutableMapOf<String, Building>()
                 val targetCells = mutableMapOf<UUID, BuilderBlockPos>()

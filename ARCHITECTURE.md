@@ -636,8 +636,11 @@ canonical IDs and aliases are rejected while loading metadata.
 player context, exact source item/slot and newest preview request. Activation and
 copy quotes retain the fence through registry lookups. Administrative system-book
 grants resolve catalogue metadata and immediately write the native book item,
-without schematic I/O. They store the canonical ID, title, material and selector
-policies; geometry and block count are loaded on first preview. Preview rotations
+without schematic I/O. The same catalogue supplies the canonical ID, title,
+material policy, selector options and precomputed `block-count`. Geometry is
+loaded on preview or project change. Only differing counts are held in memory
+by canonical ID until catalogue replacement. Refusing an unmeasured grant is
+synchronous so ARC can release the reward reservation safely. Preview rotations
 have their own latest-transform fence, and confirmation waits for the transformed snapshot. Routine schematic
 loads and interactions while a transform is pending stay silent in chat; preview
 readiness and failures retain their existing feedback. Draft file writes and
@@ -656,9 +659,10 @@ existing recovery contract.
 `BuilderBookInteractionPolicy` is the canonical state machine for book clicks.
 A player may own one block preview or one prepared build plan, never both.
 Opening a new block preview discards an existing book plan first; air clicks
-do not prepare or confirm construction. The hologram and `/builder book menu`
-enter the configured owner placement controls, with the legacy inventory menu
-available through `preview.book-controls.enabled: false`. The runtime passes both
+do not prepare or confirm construction. The owner sees the placement controls
+automatically near the preview. The legacy plaque opens the inventory menu
+when `preview.book-controls.enabled` is false. The command `/builder book menu`
+opens the inventory controls as well. The runtime passes both
 book presentation switches to `BuilderBookPreviewPresentation`, ticks it through
 the existing one-tick UI loop, and gives genuine main-hand panel hits first
 refusal before held-book world interaction. The presentation remains under the
@@ -670,8 +674,14 @@ of the player. Leaving that area or turning away hides the overlay and its hit
 targets while preserving the preview. Pending transforms retain the visible
 control plane and suspend actions until the updated schematic is ready. Entering
 or leaving the explicit placement menu preserves the site, session and quote.
-`BuilderToolsRuntime` canonicalizes legacy item titles from the system
-catalogue before either transition, so filenames are never player-facing.
+`BuilderToolsRuntime` updates catalogue books before capturing their exact
+selector source. Joining and inventory admission also schedule one coalesced
+pass over the current slots. It postpones work during previews, quotes or
+leases. The pass refreshes the measured count, recognizes both legacy
+paragraphs and preserves renamed items, unrelated rows, stack sizes and
+selector identities. `BuildBookLore` uses the active placement mode and the
+pack's translated control icons. Player-authored items keep their original PDC.
+Delivery-pending and auction-tagged items are excluded.
 
 Player-authored copying is author-only at both boundaries: the editor exposes
 its copy button only to the blueprint creator, and `BuilderBookLifecycle`
@@ -732,8 +742,8 @@ placement or its fixed face. Both are strictly typed behavior settings and
 require a runtime-generation replacement. They never enter the appearance-only
 reload exception: an open selection, book preview, or confirmation refuses the
 change as `busy` and keeps the active settings until that state is drained.
-Reload also validates `auto-build.yml` and checks catalogue paths and hashes
-from `system-build-books.yml` when the candidate is enabled. [Reload preflight](src/main/kotlin/ru/arc/buildertools/BuilderToolsReload.kt)
+Reload also validates the tooltip templates in `auto-build.yml` and the
+catalogue IDs, aliases and count types in `system-build-books.yml` when enabled. [Reload preflight](src/main/kotlin/ru/arc/buildertools/BuilderToolsReload.kt)
 
 Startup and an accepted administrator reload use `ConfigFileSnapshot` to
 capture the YAML inputs synchronously. Preparation uses those captured bytes
