@@ -11,6 +11,7 @@ class BuilderConstructionTeleportTest : FunSpec({
     test("safe destination stays outside the construction volume on its persisted panel side") {
         MockBukkitTestRuntime.open().use { paper ->
             val world = paper.addSimpleWorld("construction-teleport")
+            world.loadChunk(0, 0)
             for (x in 5..15) for (z in 5..15) world.getBlockAt(x, 63, z).type = Material.STONE
             val project = teleportProject(world.uid, BuilderConstructionSitePanelFace.MIN_Z)
 
@@ -25,6 +26,7 @@ class BuilderConstructionTeleportTest : FunSpec({
     test("unsafe liquid column is rejected") {
         MockBukkitTestRuntime.open().use { paper ->
             val world = paper.addSimpleWorld("construction-teleport-liquid")
+            world.loadChunk(0, 0)
             for (x in 10..12) {
                 world.getBlockAt(x, 63, 8).type = Material.STONE
                 world.getBlockAt(x, 64, 8).type = Material.WATER

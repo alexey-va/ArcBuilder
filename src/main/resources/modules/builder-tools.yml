@@ -141,6 +141,7 @@ construction:
         background: { template: background }
         elements:
           previous: { slot: 45, template: previous }
+          returns: { slot: 47, template: returns }
           close: { slot: 49, template: close }
           next: { slot: 53, template: next }
         regions:
@@ -157,6 +158,7 @@ construction:
       project: { material: BOOK }
       empty: { material: BARRIER }
       previous: { material: ARROW }
+      returns: { material: CHEST }
       close: { material: RED_CONCRETE }
       next: { material: ARROW }
   effects:
@@ -325,6 +327,8 @@ book-contracts:
 safety:
   require-lands: false
   require-coreprotect: true
+  # Standalone Paper can verify local saves. Shared inventory servers require HuskSync.
+  require-husksync: false
   # Fill replaces only this expendable set; paste may also replace ordinary safe blocks.
   replaceable-materials:
     - AIR
@@ -570,7 +574,8 @@ locales:
       - "<#8c8c8c>   <#d48763>/builder confirm <#e6fff3>— применить показанный <hover:show_text:'Точный список изменений, ожидающий вашего подтверждения.'>план</hover>"
       - "<#8c8c8c>   <#d48763>/builder confirm buy <#e6fff3>— докупить недостающее"
       - "<#8c8c8c>   <#d48763>/builder undo <#e6fff3>— подготовить отмену"
-      - "<#8c8c8c>   <click:run_command:'/builder projects'><#d48763>/builder projects</click> <#e6fff3>— мои текущие стройки"
+      - "<#8c8c8c>   <click:run_command:'/builder projects'><#d48763>/builder projects</click> <#e6fff3>— стройки и возвраты"
+      - "<#8c8c8c>   <click:run_command:'/builder returns'><#d48763>/builder returns</click> <#e6fff3>— забрать блоки со строек"
     errors:
       disabled: "<prefix><#ff9f0f>Строительные инструменты — только на survival."
       player-only: "<prefix><#c42323>Команда доступна только игрокам."
@@ -1298,27 +1303,53 @@ locales:
         <prefix><#c42323>Операция отменена и полностью восстановлена.
         <#8c8c8c>   <#969696>Мир и инвентарь сохранены.
     construction:
+      returns:
+        empty: "<prefix><#e6fff3>Здесь возвратов нет. Проверьте <#92bed8>сервер стройки<#e6fff3>."
+        full: |-
+          <prefix><#ff9f0f>На этом сервере осталось: <#ffb142><count>
+          <#8c8c8c>   <#e6fff3>Нет места. Освободите слот и <click:run_command:'/builder returns'><#92bed8>[заберите блоки]</click><#e6fff3>.
+          <#8c8c8c>   <#e6fff3>Остаток сгорит только после <#ffb142>30 дней
+          <#8c8c8c>   <#e6fff3>без входа в сеть RusCrafting.
+        received: "<prefix><#2bba43>Возвращено блоков: <#ffb142><count>"
+        remaining: |-
+          <prefix><#e6fff3>В сундуке этого сервера: <#ffb142><count>
+          <#8c8c8c>   <#e6fff3>Освободите место и <click:run_command:'/builder returns'><#92bed8>[заберите блоки]</click><#e6fff3>.
+          <#8c8c8c>   <#e6fff3>Остаток сгорит только после <#ffb142>30 дней
+          <#8c8c8c>   <#e6fff3>без входа в сеть RusCrafting.
+        busy: "<prefix><#ff9f0f>Выдача из сундука уже идёт."
+        unavailable: |-
+          <prefix><#ff9f0f>Сундук возвратов пока недоступен.
+          <#8c8c8c>   <#e6fff3>Попробуйте позже.
+        expired: |-
+          <prefix><#ff9f0f>В сундуке сгорело блоков: <#ffb142><count>
+          <#8c8c8c>   <#e6fff3>Вы не заходили в сеть RusCrafting 30 дней.
+        held: |-
+          <prefix><#ff9f0f>Выдача из сундука приостановлена.
+          <#8c8c8c>   <#e6fff3>Для проверки обратитесь к администратору.
       started: |-
 
-        <prefix><#2bba43>Строительный проект запущен: <#d48763><count> <#e6fff3>блоков.
-        <#8c8c8c>   <#e6fff3>Книга использована.
-        <#8c8c8c>   <#e6fff3>Материалы можно докладывать постепенно.
-        <#8c8c8c>   <#e6fff3>Подойдут ваш инвентарь
-        <#8c8c8c>   <#e6fff3>и <hover:show_text:'Сундуки и бочки, которые владелец проекта имеет право открыть.'>доступные сундуки</hover> рядом со стройкой.
+        <prefix><#2bba43>Стройка началась. Блоков: <#d48763><count>
+        <#8c8c8c>   <#e6fff3>Книга использована. Материалы можно
+        <#8c8c8c>   <#e6fff3>приносить в инвентаре или оставлять рядом
+        <#8c8c8c>   <#e6fff3>со стройкой в <hover:show_text:'Подойдут только сундуки и бочки, которые вы можете открыть.'>доступных сундуках и бочках</hover>.
+        <#8c8c8c>   <#e6fff3>Заменённые блоки попадут в ваш
+        <#8c8c8c>   <#e6fff3><click:run_command:'/builder projects'><hover:show_text:'Личный виртуальный сундук в меню «Мои стройки».'><#92bed8>[Сундук возвратов]</hover></click><#e6fff3>.
       waiting-materials: |-
 
-        <prefix><#ff9f0f>Стройке не хватает: <#d48763><material>
-        <#8c8c8c>   <#e6fff3>Положите их в инвентарь или <hover:show_text:'Сундук или бочку, которую владелец проекта имеет право открыть.'>доступный сундук</hover> рядом.
+        <prefix><#ff9f0f>Стройке не хватает материала:
+        <#8c8c8c>   <#e6fff3><#d48763><material>
+        <#8c8c8c>   <#e6fff3>Принесите его в инвентаре на стройку
+        <#8c8c8c>   <#e6fff3>или положите в <hover:show_text:'Подойдёт сундук или бочка, которые вы можете открыть.'>доступный сундук</hover> рядом.
         <#8c8c8c>   <#e6fff3>Готово: <#d48763><count>/<total> <#e6fff3>блоков.
       waiting-output: |-
 
-        <prefix><#ff9f0f>Стройке некуда сложить снятые блоки.
-        <#8c8c8c>   <#e6fff3>Освободите место в инвентаре
-        <#8c8c8c>   <#e6fff3>или доступном сундуке рядом.
+        <prefix><#ff9f0f>Стройка ждёт сохранения возврата.
         <#8c8c8c>   <#e6fff3>Готово: <#d48763><count>/<total> <#e6fff3>блоков.
       completed: "<prefix><#2bba43>Строительный проект завершён: <#d48763><count> <#e6fff3>блоков."
       instant-started: "<prefix><#2bba43>Завершаю стройку без расхода материалов."
-      cancel-requested: "<prefix><#b8b8b8>Отмена запрошена. Дождитесь завершения текущего шага и выдачи снятых блоков."
+      cancel-requested: |-
+        <prefix><#b8b8b8>Отмена запрошена.
+        <#8c8c8c>   <#e6fff3>Завершаем текущий шаг и сохраняем возвраты.
       cancelled: "<prefix><#b8b8b8>Стройка отменена. Уже поставленные блоки остались на месте."
       recovery-required: |-
 
@@ -1329,22 +1360,45 @@ locales:
       projects:
         menu:
           title: "<#1c2328>Мои стройки"
-          world-unavailable: "мир недоступен"
+          world-unavailable: "Мир временно недоступен."
           card:
-            name: "<#ffb142><bold><name>"
+            name: "<!italic><#ffb142><bold><name>"
             lore:
-              - "<#8c8c8c>Состояние: <#e6fff3><state>"
-              - "<#8c8c8c>Прогресс: <#2bba43><count><#8c8c8c>/<#d48763><total> <#969696>(<percent>%)"
-              - "<#8c8c8c>Место: <#969696><world> · <x> <y> <z>"
-              - "<#8c8c8c>Причина остановки: <#e6fff3><reason>"
-              - "<dark_gray>"
-              - "<teleport>"
-              - "<#92bed8>ПКМ — открыть управление"
-            teleport: "<#92bed8>ЛКМ — телепортироваться рядом"
-            teleport-unavailable: "<#969696>ЛКМ — телепорт недоступен: мир не загружен"
+              - "<!italic>"
+              - "<!italic><#b8b8b8>Состояние<#8c8c8c>: <#e6fff3><state>"
+              - "<!italic><#b8b8b8>Прогресс<#8c8c8c>: <#2bba43><count><#8c8c8c>/<#d48763><total> <#969696>(<percent>%)"
+              - "<!italic><#b8b8b8>Место<#8c8c8c>: <#e6fff3><world> · <x> <y> <z>"
+              - "<!italic><#b8b8b8>Сейчас<#8c8c8c>: <#e6fff3><reason>"
+              - "<!italic>"
+              - "<!italic><teleport>"
+            unavailable-lore:
+              - "<!italic>"
+              - "<!italic><#ff9f0f><world>"
+              - "<!italic><#b8b8b8>Прогресс<#8c8c8c>: <#2bba43><count><#8c8c8c>/<#d48763><total> <#969696>(<percent>%)"
+              - "<!italic><#b8b8b8>Координаты<#8c8c8c>: <#e6fff3><x> <y> <z>"
+              - "<!italic>"
+              - "<!italic><teleport>"
+            teleport: "<!italic><!bold><white><lang_or:arc.ui.control.lmb:ЛКМ:'<font:minecraft:default><white><!bold><!italic>'></white><#92bed8> — телепортироваться к стройке"
+            teleport-unavailable: "<!italic><#ff9f0f>Переход и управление пока недоступны."
+            inspect: "<!italic><!bold><white><lang_or:arc.ui.control.rmb:ПКМ:'<font:minecraft:default><white><!bold><!italic>'></white><#92bed8> — открыть управление"
+          returns:
+            name: "<!italic><#ffb142><bold>Сундук возвратов"
+            lore:
+              - "<!italic>"
+              - "<!italic><#b8b8b8>Заменённых блоков в сундуке<#8c8c8c>: <#ffb142><count>"
+              - "<!italic><#b8b8b8>На каждом сервере свой сундук."
+              - "<!italic><#b8b8b8>Забирайте блоки <#92bed8>на сервере стройки<#b8b8b8>."
+              - "<!italic>"
+              - "<!italic><#b8b8b8>Блоки выдаются при входе и возрождении,"
+              - "<!italic><#b8b8b8>когда стройка ждёт материалы или завершена."
+              - "<!italic>"
+              - "<!italic><#ff9f0f>Остаток сгорит только после <#ffb142>30 дней"
+              - "<!italic><#ff9f0f>без входа в сеть RusCrafting."
+              - "<!italic>"
+              - "<!italic><!bold><white><lang_or:arc.ui.control.lmb:ЛКМ:'<font:minecraft:default><white><!bold><!italic>'></white><#92bed8> — забрать, сколько поместится"
           reasons:
             waiting-materials: "не хватает материалов"
-            waiting-output: "нет места для снятых блоков"
+            waiting-output: "сохраняется возврат"
             paused: "поставлена на паузу"
             recovery: "нужна проверка администратора"
             working: "стройка выполняется"
@@ -1468,12 +1522,12 @@ locales:
       states:
         prepared: "<hover:show_text:'Проект сохранён и готовится к первому безопасному шагу.'>подготовка</hover>"
         active: "<hover:show_text:'Блоки без обмена ресурсами применяются пакетами; ресурсные шаги проходят отдельно.'>строится</hover>"
-        waiting_materials: "<hover:show_text:'Следующий блок ждёт нужный ресурс в инвентаре или доступном сундуке.'>ждёт материалы</hover>"
+        waiting_materials: "<hover:show_text:'Принесите материалы на стройку или оставьте их в доступном сундуке или бочке рядом.'>ждёт материалы</hover>"
         input_prepared: "<hover:show_text:'Шаг записан до безопасного списания материала.'>подтверждает материал</hover>"
         world_prepared: "<hover:show_text:'Списание подтверждено; блок применяется идемпотентно.'>применяет блок</hover>"
-        output_pending: "<hover:show_text:'Снятый блок сохранён и сейчас подбирается свободное место для выдачи.'>готовит выдачу</hover>"
-        waiting_output_space: "<hover:show_text:'Некуда положить предмет, полученный со снятого блока.'>ждёт свободное место</hover>"
-        delivering_output: "<hover:show_text:'Предмет со снятого блока сохраняется в доступный сундук или инвентарь.'>складывает блоки</hover>"
+        output_pending: "<hover:show_text:'Заменённый блок готов к отправке в личный сундук возвратов.'>готовит возврат</hover>"
+        waiting_output_space: "<hover:show_text:'Стройка продолжится после сохранения возврата в личном сундуке.'>ждёт сохранения возврата</hover>"
+        delivering_output: "<hover:show_text:'Стройка сохраняет заменённый блок в личном сундуке возвратов.'>сохраняет возврат</hover>"
         paused: "<hover:show_text:'Владелец или администратор вручную приостановил проект.'>на паузе</hover>"
         recovery_required: "<hover:show_text:'Мир или права изменились; продолжение требует проверки администратора.'>нужна проверка</hover>"
         completed: "<hover:show_text:'Все блоки проекта обработаны.'>завершена</hover>"
@@ -1731,7 +1785,8 @@ locales:
       - "<dark_gray>   <white>/builder confirm <gray>— apply the shown <hover:show_text:'The exact list of changes waiting for your confirmation.'>plan</hover>"
       - "<dark_gray>   <white>/builder confirm buy <gray>— buy and build"
       - "<dark_gray>   <white>/builder undo <gray>— revert the latest operation"
-      - "<dark_gray>   <click:run_command:'/builder projects'><white>/builder projects</click> <gray>— my current builds"
+      - "<dark_gray>   <click:run_command:'/builder projects'><white>/builder projects</click> <gray>— builds and returns"
+      - "<dark_gray>   <click:run_command:'/builder returns'><white>/builder returns</click> <gray>— collect returned blocks"
     errors:
       disabled: "<prefix><yellow>Builder tools are available only on survival servers."
       player-only: "<prefix><red>This command is available only to players."
@@ -2425,25 +2480,53 @@ locales:
         <prefix><red>The operation was rolled back and restored.
         <dark_gray>   <gray>The world and inventory are safe.
     construction:
+      returns:
+        empty: "<prefix><gray>No returns here. Check <#92bed8>the server you built on<gray>."
+        full: |-
+          <prefix><yellow>No room. Left on this server: <#ffb142><count>
+          <#8c8c8c>   <#e6fff3>Make room and <click:run_command:'/builder returns'><#92bed8>[collect blocks]</click><#e6fff3>.
+          <#8c8c8c>   <#e6fff3>Blocks expire only after <#ffb142>30 days
+          <#8c8c8c>   <#e6fff3>without logging in to the RusCrafting network.
+        received: "<prefix><green>Blocks returned: <#ffb142><count>"
+        remaining: |-
+          <prefix><gray>Left on this server: <#ffb142><count>
+          <#8c8c8c>   <#e6fff3>Make room and <click:run_command:'/builder returns'><#92bed8>[collect blocks]</click><#e6fff3>.
+          <#8c8c8c>   <#e6fff3>Blocks expire only after <#ffb142>30 days
+          <#8c8c8c>   <#e6fff3>without logging in to the RusCrafting network.
+        busy: "<prefix><yellow>Collection is already in progress."
+        unavailable: |-
+          <prefix><yellow>Your returns chest is unavailable.
+          <#8c8c8c>   <#e6fff3>Try again later.
+        expired: |-
+          <prefix><yellow>Expired in returns chest: <#ffb142><count>
+          <#8c8c8c>   <#e6fff3>You went 30 days without logging in
+          <#8c8c8c>   <#e6fff3>to the RusCrafting network.
+        held: |-
+          <prefix><yellow>Collection is on hold.
+          <#8c8c8c>   <#e6fff3>Contact an administrator for a manual review.
       started: |-
 
-        <prefix><green>Construction project started: <white><count></white> blocks.
-        <dark_gray>   <gray>The book was consumed.
-        <dark_gray>   <gray>Materials may be supplied gradually.
-        <dark_gray>   <gray>Your inventory and <hover:show_text:'Chests and barrels the project owner is allowed to open.'>accessible site containers</hover> are used.
+        <prefix><green>Construction started. Blocks: <white><count>
+        <#8c8c8c>   <#e6fff3>The book was used. Bring materials to the site
+        <#8c8c8c>   <#e6fff3>or leave them in <hover:show_text:'Only chests and barrels you can open are used.'>accessible chests or barrels</hover>
+        <#8c8c8c>   <#e6fff3>nearby. Replaced blocks go to your
+        <#8c8c8c>   <#e6fff3><click:run_command:'/builder projects'><hover:show_text:'Your personal virtual chest in My builds.'><#92bed8>[Returns chest]</hover></click><#e6fff3>.
       waiting-materials: |-
 
-        <prefix><yellow>Construction needs: <white><material></white>.
-        <dark_gray>   <gray>Put them in your inventory or an <hover:show_text:'A chest or barrel the project owner is allowed to open.'>accessible nearby container</hover>.
-        <dark_gray>   <gray>Progress: <white><count>/<total></white> blocks.
+        <prefix><yellow>Material needed:
+        <#8c8c8c>   <#e6fff3><#d48763><material>
+        <#8c8c8c>   <#e6fff3>Bring it to the site in your inventory
+        <#8c8c8c>   <#e6fff3>or use an <hover:show_text:'A chest or barrel you can open.'>accessible container</hover> nearby.
+        <#8c8c8c>   <#e6fff3>Progress: <white><count>/<total></white> blocks.
       waiting-output: |-
 
-        <prefix><yellow>No room for recovered blocks.
-        <dark_gray>   <gray>Free space in your inventory or an accessible nearby container.
-        <dark_gray>   <gray>Progress: <white><count>/<total></white> blocks.
+        <prefix><yellow>Waiting for the return to be saved.
+        <#8c8c8c>   <#e6fff3>Progress: <white><count>/<total></white> blocks.
       completed: "<prefix><green>Construction completed: <white><count></white> blocks."
       instant-started: "<prefix><green>Completing construction without consuming materials."
-      cancel-requested: "<prefix><#b8b8b8>Cancellation requested. Wait for the current step and recovered block delivery."
+      cancel-requested: |-
+        <prefix><gray>Cancellation requested.
+        <#8c8c8c>   <#e6fff3>Finishing the current step and saving returns.
       cancelled: "<prefix><#b8b8b8>Construction cancelled. Placed blocks remain in the world."
       recovery-required: |-
 
@@ -2454,22 +2537,45 @@ locales:
       projects:
         menu:
           title: "<#1c2328>My builds"
-          world-unavailable: "world unavailable"
+          world-unavailable: "This world is temporarily unavailable."
           card:
-            name: "<#ffb142><bold><name>"
+            name: "<!italic><#ffb142><bold><name>"
             lore:
-              - "<dark_gray>State: <white><state>"
-              - "<dark_gray>Progress: <green><count><dark_gray>/<#d48763><total> <gray>(<percent>%)"
-              - "<dark_gray>Location: <gray><world> · <x> <y> <z>"
-              - "<dark_gray>Stop reason: <white><reason>"
-              - "<dark_gray>"
-              - "<teleport>"
-              - "<#92bed8>Right-click — open controls"
-            teleport: "<#92bed8>Left-click — teleport nearby"
-            teleport-unavailable: "<gray>Left-click — unavailable: world is not loaded"
+              - "<!italic>"
+              - "<!italic><#b8b8b8>State<#8c8c8c>: <#e6fff3><state>"
+              - "<!italic><#b8b8b8>Progress<#8c8c8c>: <#2bba43><count><#8c8c8c>/<#d48763><total> <#969696>(<percent>%)"
+              - "<!italic><#b8b8b8>Location<#8c8c8c>: <#e6fff3><world> · <x> <y> <z>"
+              - "<!italic><#b8b8b8>Now<#8c8c8c>: <#e6fff3><reason>"
+              - "<!italic>"
+              - "<!italic><teleport>"
+            unavailable-lore:
+              - "<!italic>"
+              - "<!italic><#ff9f0f><world>"
+              - "<!italic><#b8b8b8>Progress<#8c8c8c>: <#2bba43><count><#8c8c8c>/<#d48763><total> <#969696>(<percent>%)"
+              - "<!italic><#b8b8b8>Coordinates<#8c8c8c>: <#e6fff3><x> <y> <z>"
+              - "<!italic>"
+              - "<!italic><teleport>"
+            teleport: "<!italic><!bold><white><lang_or:arc.ui.control.lmb:LMB:'<font:minecraft:default><white><!bold><!italic>'></white><#92bed8> — teleport to the site"
+            teleport-unavailable: "<!italic><#ff9f0f>Travel and controls are temporarily unavailable."
+            inspect: "<!italic><!bold><white><lang_or:arc.ui.control.rmb:RMB:'<font:minecraft:default><white><!bold><!italic>'></white><#92bed8> — open controls"
+          returns:
+            name: "<!italic><#ffb142><bold>Returns chest"
+            lore:
+              - "<!italic>"
+              - "<!italic><#b8b8b8>Replaced blocks in your chest<#8c8c8c>: <#ffb142><count>"
+              - "<!italic><#b8b8b8>Each server has its own chest."
+              - "<!italic><#b8b8b8>Collect blocks <#92bed8>on the server you built on<#b8b8b8>."
+              - "<!italic>"
+              - "<!italic><#b8b8b8>You receive blocks on login and respawn,"
+              - "<!italic><#b8b8b8>when a build needs materials or finishes."
+              - "<!italic>"
+              - "<!italic><#ff9f0f>Blocks expire only after <#ffb142>30 days"
+              - "<!italic><#ff9f0f>without logging in to the RusCrafting network."
+              - "<!italic>"
+              - "<!italic><!bold><white><lang_or:arc.ui.control.lmb:LMB:'<font:minecraft:default><white><!bold><!italic>'></white><#92bed8> — collect as many as will fit"
           reasons:
             waiting-materials: "missing materials"
-            waiting-output: "no room for recovered blocks"
+            waiting-output: "saving return"
             paused: "paused manually"
             recovery: "administrator review required"
             working: "construction is running"
@@ -2593,12 +2699,12 @@ locales:
       states:
         prepared: "<hover:show_text:'The project is stored and preparing its first safe step.'>preparing</hover>"
         active: "<hover:show_text:'Steps without item exchange are applied in batches; resource steps stay separate.'>building</hover>"
-        waiting_materials: "<hover:show_text:'The next block needs a resource from inventory or an accessible container.'>waiting for materials</hover>"
+        waiting_materials: "<hover:show_text:'Bring supplies to the site or use an accessible chest or barrel nearby.'>waiting for materials</hover>"
         input_prepared: "<hover:show_text:'The step is durable before its material is debited.'>confirming material</hover>"
         world_prepared: "<hover:show_text:'The debit is confirmed and the block is applied idempotently.'>applying block</hover>"
-        output_pending: "<hover:show_text:'The recovered block is durable and a destination is now being selected.'>preparing recovered item</hover>"
-        waiting_output_space: "<hover:show_text:'There is no room for an item recovered from a removed block.'>waiting for space</hover>"
-        delivering_output: "<hover:show_text:'An item from a removed block is being stored safely.'>storing recovered blocks</hover>"
+        output_pending: "<hover:show_text:'The replaced block is ready to go to your personal returns chest.'>preparing return</hover>"
+        waiting_output_space: "<hover:show_text:'Construction will resume once the return is saved to your chest.'>waiting to save return</hover>"
+        delivering_output: "<hover:show_text:'The replaced block is being saved to your personal returns chest.'>saving return</hover>"
         paused: "<hover:show_text:'The owner or an administrator paused the project manually.'>paused</hover>"
         recovery_required: "<hover:show_text:'The world or permissions changed; an administrator must review the project.'>needs review</hover>"
         completed: "<hover:show_text:'Every project block was processed.'>completed</hover>"

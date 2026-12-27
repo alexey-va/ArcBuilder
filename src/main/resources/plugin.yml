@@ -6,6 +6,7 @@ authors: [RusCrafting]
 description: Survival-friendly builder tools and construction books
 depend: [packetevents, ARC, ArcCore]
 softdepend:
+  - HuskSync
   - CoreProtect
   - Lands
   - Slimefun
@@ -19,7 +20,7 @@ softdepend:
 commands:
   builder:
     description: Survival-friendly builder tools
-    usage: /builder [help|wand|fill|replace|disconnect|copy|move|book|paste|deconstruct|crown|display|assist|confirm|cancel|undo|status|systembook|reload]
+    usage: /builder [help|wand|fill|replace|disconnect|copy|move|book|paste|deconstruct|crown|display|assist|confirm|cancel|undo|status|projects|returns|systembook|reload]
 permissions:
   arcbuild.use:
     description: Use survival-friendly ArcBuilder tools

@@ -182,6 +182,7 @@ class BuilderToolsConfig(
     val journalRetention: Duration get() = config.duration("timers.journal-retention", Duration.ofHours(2))
     val requireLands: Boolean get() = config.bool("safety.require-lands", false)
     val requireCoreProtect: Boolean get() = config.bool("safety.require-coreprotect", true)
+    val requireHuskSync: Boolean get() = config.bool("safety.require-husksync", false)
     val replaceableMaterials: Set<String>
         get() = config.stringList("safety.replaceable-materials").map { it.uppercase(Locale.ROOT) }.toSet()
     val defaultLocaleTag: String get() = config.string("default-locale", "ru")
@@ -660,6 +661,16 @@ class BuilderToolsConfig(
                 "construction.recovery-required",
                 "construction.status",
                 "construction.projects.menu.title",
+                "construction.projects.menu.returns.name",
+                "construction.projects.menu.card.inspect",
+                "construction.returns.empty",
+                "construction.returns.full",
+                "construction.returns.received",
+                "construction.returns.remaining",
+                "construction.returns.busy",
+                "construction.returns.unavailable",
+                "construction.returns.expired",
+                "construction.returns.held",
                 "construction.projects.menu.world-unavailable",
                 "construction.projects.menu.card.name",
                 "construction.projects.menu.card.teleport",
@@ -758,6 +769,8 @@ class BuilderToolsConfig(
                 "construction.site.menu.cancel.lore",
                 "construction.site.menu.cancel-confirm.lore",
                 "construction.projects.menu.card.lore",
+                "construction.projects.menu.card.unavailable-lore",
+                "construction.projects.menu.returns.lore",
                 "construction.projects.menu.empty.lore",
                 "construction.projects.menu.previous.lore",
                 "construction.projects.menu.close.lore",

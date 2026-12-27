@@ -256,7 +256,7 @@ internal class BuilderToolsRuntime(
     private val stateCodec = PaperPlayerStateCodec()
     private val storageExecutor = ru.arc.core.BoundedAsyncExecutor("arc-builder-tools-storage", 1, 256)
     private var storageSealed = false
-    private val debugLine = StructuredDebugLine("ARC_BUILDER_TOOLS", maxFields = 35)
+    private val debugLine = StructuredDebugLine("ARC_BUILDER_TOOLS", maxFields = 48)
     private val actionDiagnostics = BuilderActionDiagnostics()
     private val wandKey = org.bukkit.NamespacedKey(plugin, "builder_selector")
     private val selections = BuilderSelectionController(
@@ -409,7 +409,7 @@ internal class BuilderToolsRuntime(
     private val plannedConstructionProjects = mutableMapOf<UUID, BuilderConstructionProjectRecord>()
     private data class WorldBookCooldown(val planId: UUID, val projectCount: Int, val bypass: Boolean, val untilMillis: Long)
     private val worldBookCooldowns = mutableMapOf<UUID, WorldBookCooldown>()
-    private val constructionIndex = BuilderConstructionProjectIndex()
+    private val constructionIndex = BuilderConstructionProjectIndex { Bukkit.getWorld(it) != null }
     private val constructionProjects = constructionIndex.history
     private val constructionPauseRequests = BuilderConstructionPauseRequests()
     private val constructionInstantRequests = mutableMapOf<UUID, UUID>()
@@ -420,13 +420,33 @@ internal class BuilderToolsRuntime(
     private val bookHoldHints = BuilderBookHoldHintTracker()
     private var constructionRecovering = true
     private val constructionWrites = mutableSetOf<UUID>()
+    private val constructionRetryAt = mutableMapOf<UUID, Long>()
     private val rollbackPending = mutableSetOf<UUID>()
     private val constructionStarts = mutableSetOf<UUID>()
+    private val constructionRequests = mutableMapOf<UUID, Any>()
     private val constructionCompletions = mutableSetOf<UUID>()
     private val constructionLocks = mutableMapOf<UUID, BuilderBlockLockLease>()
     private val startupRecoveryLocks = mutableMapOf<UUID, BuilderBlockLockLease>()
     private val constructionTickPeriod = config.constructionTickPeriod
     private val constructionBlocksPerCycle = config.constructionBlocksPerCycle
+    private val profileExecutor = ru.arc.core.BoundedAsyncExecutor("arc-builder-returns", 1, 128)
+    private val returnPersistence = BuilderReturnPersistence.create(plugin, profileExecutor, config.requireHuskSync)
+    private val returnActivity = BuilderReturnActivity(
+        plugin.server.servicesManager.load(ru.arc.paper.api.ArcRedisService::class.java), storageExecutor,
+    )
+    private val returnExpiry = BuilderReturnExpiry(
+        constructionStore.returns, storageExecutor, returnActivity::absent, returnActivity::guard,
+        report = { error("Builder construction return expiry check failed", it) },
+    )
+    private val returns = BuilderReturnDelivery(
+        constructionStore.returns, taskScope, storageExecutor, returnPersistence, Bukkit::getPlayer,
+        eligible = ::canReceiveConstructionReturns,
+        message = { player, key, count ->
+            send(player, "construction.returns.$key", mapOf("count" to messages.literal(count)))
+        },
+        report = { id, failure -> error("Builder construction return could not be confirmed for $id", failure) },
+        profileWorker = profileExecutor,
+    )
     private val constructionResources = BuilderConstructionResources(
         containerRadius = config.constructionContainerRadius,
         onlineRange = config.constructionOnlineInventoryRange,
@@ -438,7 +458,11 @@ internal class BuilderToolsRuntime(
         maxContainerProbesPerCall = config.constructionMaxContainerProbesPerTick,
         maxCachedContainersPerProject = config.constructionMaxCachedContainersPerProject,
         maxResolvedContainersPerCall = config.constructionMaxResolvedContainersPerCall,
+        playerReady = { player ->
+            !returns.busy(player.uniqueId) && player.gameMode != GameMode.SPECTATOR && returnPersistence.inventoryReady(player)
+        },
     )
+    private val constructionTickets = BuilderConstructionChunkTickets(plugin, constructionResources::isNearProject)
     private val constructionFeedbackSettings = BuilderConstructionFeedbackSettings(
         enabled = config.constructionEffectsEnabled,
         intervalBlocks = config.constructionEffectIntervalBlocks,
@@ -455,7 +479,7 @@ internal class BuilderToolsRuntime(
 
         private fun blockDataIfLoaded(position: BuilderBlockPos): String? {
             val world = Bukkit.getWorld(position.worldId)
-                ?: throw IllegalStateException("Builder construction world is unavailable")
+                ?: throw BuilderConstructionTemporarilyUnavailableException("world_unavailable")
             if (!world.isChunkLoaded(position.x shr 4, position.z shr 4)) return null
             if (PaperBlockProtection.isProtected(position.worldId, position.x, position.y, position.z)) {
                 throw BuilderConstructionTemporarilyUnavailableException("block_protection")
@@ -550,6 +574,19 @@ internal class BuilderToolsRuntime(
             constructionResources.rollback(project, mutation)
         }
 
+        override fun observeLegacyDelivery(
+            project: BuilderConstructionProjectRecord,
+            mutation: BuilderResourceMutation,
+        ) = constructionResources.observeLegacyDelivery(project, mutation)
+
+        override fun previousPrimary(
+            project: BuilderConstructionProjectRecord,
+            step: BuilderConstructionStep,
+        ): BuilderConstructionStep? {
+            val primary = project.steps.getOrNull(project.cursor - 1) ?: return null
+            return primary.takeIf { atomicSteps(project, it).getOrNull(1) == step }
+        }
+
         private fun atomicSteps(
             project: BuilderConstructionProjectRecord,
             step: BuilderConstructionStep,
@@ -576,7 +613,7 @@ internal class BuilderToolsRuntime(
             val mutations = atomicSteps(project, step).map { atomicStep ->
                 val change = atomicStep.change
                 val world = Bukkit.getWorld(change.position.worldId)
-                    ?: throw IllegalStateException("Builder construction world is unavailable")
+                    ?: throw BuilderConstructionTemporarilyUnavailableException("world_unavailable")
                 if (!world.isChunkLoaded(change.position.x shr 4, change.position.z shr 4)) {
                     throw BuilderConstructionTemporarilyUnavailableException()
                 }
@@ -589,6 +626,9 @@ internal class BuilderToolsRuntime(
                     "Builder construction block changed before atomic apply"
                 }
                 val required = current != change.afterBlockData
+                check(atomicStep == step || required || atomicStep.output == null) {
+                    "Construction companion was replaced before application"
+                }
                 if (required) {
                     check(canModify(project, atomicStep)) {
                         "Builder construction atomic companion cannot be modified"
@@ -709,6 +749,8 @@ internal class BuilderToolsRuntime(
                 projects = { playerId -> constructionProjects.values.filter { it.playerId == playerId } },
                 onTeleport = ::teleportToConstruction,
                 onInspect = { player, project -> openConstructionMenu(player, project, "projects_menu") },
+                returnCount = returns::count,
+                claimReturns = { player -> returns.collect(player) },
             ).also { initializedConstructionProjectsMenu = it }
             constructionSiteDisplays = BuilderConstructionSiteDisplayManager(
                 plugin = plugin,
@@ -927,7 +969,9 @@ internal class BuilderToolsRuntime(
                     override fun awaitingPlayerRecovery(operationId: UUID): Boolean =
                         playerRecoveries.record(operationId) != null
 
-                    override fun recoveryInProgress(): Boolean = recovering
+                    override fun localConstructionProject(operationId: UUID) = constructionProjects[operationId]
+
+                    override fun recoveryInProgress(): Boolean = recovering || constructionRecovering || recoveryBlocked
 
                     override fun send(player: Player, path: String, values: Map<String, Component>) =
                         this@BuilderToolsRuntime.send(player, path, values)
@@ -1005,6 +1049,9 @@ internal class BuilderToolsRuntime(
             }
             books.start()
             loadConstructionProjects()
+            checkNotNull(taskScope.runTimer(200L, BuilderReturnExpiry.PERIOD_TICKS) {
+                if (!closed && !constructionRecovering && !recoveryBlocked) returnExpiry.sweep()
+            })
             checkNotNull(
                 taskScope.runTimer(
                     BuilderConstructionCadencePolicy.TIMER_PERIOD_TICKS,
@@ -1091,6 +1138,9 @@ internal class BuilderToolsRuntime(
             attempt { initializedConstructionSiteDisplays?.close() }
             attempt { initializedConstructionProjectsMenu?.close() }
             attempt { initializedConstructionMenus?.close() }
+            attempt { returnExpiry.close() }
+            attempt { returnActivity.close() }
+            attempt { returns.close() }
             val visualDrains = listOf(
                 runCatching { entityEditor?.closeAsync() ?: CompletableFuture.completedFuture(null) }
                     .getOrElse { CompletableFuture.failedFuture(it) },
@@ -1516,12 +1566,37 @@ internal class BuilderToolsRuntime(
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onSelectionTeleport(event: PlayerTeleportEvent) {
+        interruptConstruction(event.player.uniqueId)
         invalidatePendingBookRequests(event.player.uniqueId)
         dismissSelectionControls(event.player.uniqueId)
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
-    fun onSelectionWorldChange(event: PlayerChangedWorldEvent) = dismissSelectionControls(event.player.uniqueId)
+    fun onSelectionWorldChange(event: PlayerChangedWorldEvent) {
+        interruptConstruction(event.player.uniqueId)
+        dismissSelectionControls(event.player.uniqueId)
+    }
+
+    private fun interruptConstruction(id: UUID, retiring: Boolean = false) {
+        constructionRequests.remove(id)
+        constructionResources.interrupt(id)
+        returns.interrupt(id, retiring)
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onConstructionDeath(event: org.bukkit.event.entity.PlayerDeathEvent) {
+        val player = event.entity
+        interruptConstruction(player.uniqueId, retiring = true)
+        invalidatePendingBookRequests(player.uniqueId)
+        discardPendingPlan(player.uniqueId)
+        BuildingManager.closePreview(player.uniqueId)
+        dismissSelectionControls(player.uniqueId)
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    fun onConstructionRespawn(event: org.bukkit.event.player.PlayerRespawnEvent) {
+        returns.schedule(event.player)
+    }
 
     private fun clearSelectionTarget(playerId: UUID) {
         selectionTargets.remove(playerId)
@@ -1594,6 +1669,7 @@ internal class BuilderToolsRuntime(
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onBookGameModeChange(event: org.bukkit.event.player.PlayerGameModeChangeEvent) {
+        interruptConstruction(event.player.uniqueId)
         invalidatePendingBookRequests(event.player.uniqueId)
         moveDirectionPicks.remove(event.player.uniqueId)
         pastePreview.clear(event.player.uniqueId)
@@ -1750,9 +1826,9 @@ internal class BuilderToolsRuntime(
         if (root != BuilderRootCommand.DISPLAY && entityEditor?.hasSession(player) == true) {
             entityEditor?.command(player, listOf("exit"))
         }
-        if (root == BuilderRootCommand.PROJECTS) {
+        if (root == BuilderRootCommand.PROJECTS || root == BuilderRootCommand.RETURNS) {
             if (!hasUsePermission(player)) throw BuilderUserFailure("errors.no-permission")
-            constructionProjectsMenu.open(player)
+            if (root == BuilderRootCommand.RETURNS) returns.collect(player) else constructionProjectsMenu.open(player)
             return
         }
         ensureAvailable(player)
@@ -1828,7 +1904,7 @@ internal class BuilderToolsRuntime(
             BuilderRootCommand.CANCEL -> cancelPlan(player)
             BuilderRootCommand.UNDO -> prepareUndo(player)
             BuilderRootCommand.STATUS -> showStatus(player)
-            BuilderRootCommand.PROJECTS -> error("Projects command is handled before operational context checks")
+            BuilderRootCommand.PROJECTS, BuilderRootCommand.RETURNS -> error("Project commands are handled before operational context checks")
             BuilderRootCommand.ASSIST -> error("Assistant preferences are handled before operational context checks")
         }
     }
@@ -2632,7 +2708,7 @@ internal class BuilderToolsRuntime(
             throw BuilderUserFailure("errors.inventory", diagnostic = BuilderActionRejection("inventory_exchange_unavailable"))
         }
         if (construction != null) {
-            if (player.uniqueId in constructionStarts || constructionProjects.values.any { it.playerId == player.uniqueId && !it.terminal }) {
+            if (player.uniqueId in constructionStarts || constructionIndex.hasCurrent(player.uniqueId)) {
                 throw BuilderUserFailure("errors.busy")
             }
             previews.remove(player.uniqueId, pending)
@@ -2697,6 +2773,14 @@ internal class BuilderToolsRuntime(
         )
     }
 
+    private fun canReceiveConstructionReturns(owner: UUID): Boolean =
+        !closed && !recovering && !constructionRecovering && !recoveryBlocked && !books.health().recoveryBlocked &&
+            !playerRecoveries.contains(owner) && !operationLocks.isPlayerLocked(owner) &&
+            owner !in constructionStarts && !bookRequests.contains(owner) && !books.usesInventorySource(owner) &&
+            constructionIndex.candidates { record ->
+                record.playerId == owner && record.pendingResourceMutation?.sources.orEmpty().any { it.playerId == owner }
+            }.isEmpty()
+
     private fun startConstructionProject(
         player: Player,
         planned: BuilderConstructionProjectRecord,
@@ -2710,21 +2794,29 @@ internal class BuilderToolsRuntime(
                 books.releasePlanReservation(planned.plan)
                 throw BuilderUserFailure("errors.game-mode-changed")
             }
-            if (player.uniqueId in constructionStarts || constructionProjects.values.any { it.playerId == player.uniqueId && !it.terminal }) {
+            if (player.uniqueId in constructionStarts || constructionIndex.hasCurrent(player.uniqueId)) {
                 books.releasePlanReservation(planned.plan)
                 throw BuilderUserFailure("errors.busy")
             }
             constructionStarts.add(player.uniqueId)
+            val request = Any()
+            constructionRequests[player.uniqueId] = request
+            fun current() = !closed && constructionRequests[player.uniqueId] === request &&
+                player.isOnline && !player.isDead && Bukkit.getPlayer(player.uniqueId) === player &&
+                player.gameMode == plannedMode && player.world.uid == BuilderConstructionTeleport.worldId(planned) &&
+                !returns.busy(player.uniqueId) && returnPersistence.inventoryReady(player)
             val location = player.location
             val x = location.x
             val z = location.z
             planningTasks.compute {
                 planned.copy(sitePanelFace = BuilderConstructionSiteDisplayLayout.nearestFace(planned, x, z))
             }.thenCompose { prepared -> planningTasks.onMain {
-                lockConstructionAsync(prepared) { !closed && player.isOnline && player.gameMode == plannedMode }
+                lockConstructionAsync(prepared, ::current)
                     .thenApply { locked -> prepared to locked }
             }.thenCompose { it } }.whenCompleteSync(taskScope) { result, failure ->
-                if (failure != null || result?.second != true) {
+                val accepted = current()
+                constructionRequests.remove(player.uniqueId, request)
+                if (failure != null || result?.second != true || !accepted) {
                     constructionStarts.remove(player.uniqueId)
                     books.releasePlanReservation(planned.plan)
                     unlockConstruction(planned)
@@ -2755,11 +2847,13 @@ internal class BuilderToolsRuntime(
             val now = System.currentTimeMillis()
             prepared.copy(
                 pendingResourceMutation = mutation,
+                bookDebited = false,
                 applicationStartedAtMillis = now,
                 updatedAtMillis = now,
             )
         } catch (failure: Throwable) {
             constructionStarts.remove(player.uniqueId)
+            constructionResources.forget(prepared.projectId)
             books.releasePlanReservation(prepared.plan)
             unlockConstruction(prepared)
             diagnostic.failed(failure)
@@ -2772,6 +2866,7 @@ internal class BuilderToolsRuntime(
                 constructionStarts.remove(player.uniqueId)
                 constructionWrites.remove(activation.projectId)
                 if (failure != null || durable == null) {
+                    constructionResources.forget(activation.projectId)
                     if (failure is BuilderConstructionProjectUnknownOutcomeException) {
                         recoveryBlocked = true
                         diagnostic.failed(failure)
@@ -2851,20 +2946,21 @@ internal class BuilderToolsRuntime(
                 if (failure != null) {
                     recoveryBlocked = true
                     error("Builder construction project recovery failed", failure)
-                } else endStartupBarrierIfReady()
+                } else {
+                    endStartupBarrierIfReady()
+                    books.onGeneralRecoveryFinished()
+                }
             }
         })
     }
 
     private fun installLoadedConstruction(record: BuilderConstructionProjectRecord) {
         if (!record.terminal && record.pendingResourceMutation != null) {
-            check(
-                constructionPlayerLeases.acquire(
-                    record.projectId,
-                    record.playerId,
-                    record.pendingResourceMutation,
-                ),
-            ) { "Builder construction receipt source overlaps another active flow: ${record.projectId}" }
+            if (!constructionPlayerLeases.retainSources(record.projectId, record.pendingResourceMutation)) {
+                // Another exact resource lock remains authoritative. The next tick must
+                // reacquire every holder before examining any slot of this project.
+                warn("Builder construction waiting for receipt source: operation={}", record.projectId)
+            }
         }
         constructionIndex.install(record)
         constructionSiteDisplays.upsert(record)
@@ -2882,11 +2978,17 @@ internal class BuilderToolsRuntime(
     }
 
     private fun tickConstructionProjects() {
+        if (!closed) constructionTickets.tick(constructionIndex, !recovering && !constructionRecovering && !recoveryBlocked)
         if (closed || recovering || constructionRecovering || recoveryBlocked) return
         val schedulerTick = constructionSchedulerTick++
         val now = System.currentTimeMillis()
         plannedConstructionProjects.entries.removeIf { (_, project) -> project.plan.expiresAtMillis <= now }
         val candidates = constructionIndex.candidates { record ->
+            if (record.projectId in constructionWrites || (constructionRetryAt[record.projectId] ?: 0L) > now) {
+                return@candidates false
+            }
+            if (record.state == BuilderConstructionProjectState.OUTPUT_PENDING &&
+                !constructionStore.returns.available(record.playerId)) return@candidates false
             (
                 (record.state == BuilderConstructionProjectState.PAUSED && constructionPauseRequests.cancellationPending(record.projectId)) ||
                     record.state == BuilderConstructionProjectState.PREPARED ||
@@ -2920,7 +3022,8 @@ internal class BuilderToolsRuntime(
                     if (expected.state == BuilderConstructionProjectState.RECOVERY_REQUIRED) {
                         target = BuilderConstructionRecoveryPolicy.resumeAppliedNoExchangeStep(expected, now, observedPort).takeUnless { it == expected }
                     } else {
-                        target = constructionPauseRequests.pauseTarget(expected, now)
+                        target = constructionResources.interruptedTarget(expected, now)
+                            ?: constructionPauseRequests.pauseTarget(expected, now)
                             ?: constructionInstantRequests[expected.projectId]?.let { BuilderInstantConstruction.prepare(expected, it, now) }
                         ordinary = target == null
                     }
@@ -2932,7 +3035,8 @@ internal class BuilderToolsRuntime(
             }.whenCompleteSync(taskScope) { next, failure ->
                 if (failure != null || next == null) {
                     constructionWrites.remove(expected.projectId)
-                    constructionPlayerLeases.release(expected.projectId)
+                    if (leased) constructionPlayerLeases.retainSources(expected.projectId, expected.pendingResourceMutation)
+                    if (failure != null) constructionRetryAt[expected.projectId] = System.currentTimeMillis() + 30_000L
                     if (failure != null && failure !is CancellationException) error("Builder construction tick failed for ${expected.projectId}", failure)
                 } else persistConstructionTransition(expected, next)
             }
@@ -2960,12 +3064,20 @@ internal class BuilderToolsRuntime(
                     ) {
                         recoveryBlocked = true
                     } else {
-                        constructionPlayerLeases.release(expected.projectId)
+                        constructionPlayerLeases.retainSources(expected.projectId, expected.pendingResourceMutation)
+                        constructionRetryAt[expected.projectId] = System.currentTimeMillis() + 30_000L
                     }
                     error("Builder construction transition failed for ${expected.projectId}", failure)
                     return@writeAsync
                 }
                 constructionIndex.install(durable)
+                constructionRetryAt.remove(durable.projectId)
+                constructionResources.committed(durable)
+                if (durable.state != expected.state && (durable.terminal ||
+                        durable.state == BuilderConstructionProjectState.PAUSED ||
+                        durable.state == BuilderConstructionProjectState.WAITING_MATERIALS ||
+                        durable.state == BuilderConstructionProjectState.RECOVERY_REQUIRED)
+                ) Bukkit.getPlayer(durable.playerId)?.let(returns::schedule)
                 if (expected.instantBuildRequestedBy == null && durable.instantBuildRequestedBy != null) {
                     info(debugLine.line("event" to "construction_instant_prepared", "operation" to durable.projectId,
                         "admin" to durable.instantBuildRequestedBy, "remaining" to durable.steps.size - durable.cursor))
@@ -2986,14 +3098,9 @@ internal class BuilderToolsRuntime(
                 }
                 constructionSiteDisplays.upsert(durable)
                 constructionMenus.refreshProject(durable.projectId)
-                if (
-                    durable.state != BuilderConstructionProjectState.RECOVERY_REQUIRED ||
-                    durable.pendingResourceMutation == null
-                ) {
-                    constructionPlayerLeases.release(durable.projectId)
-                }
+                constructionPlayerLeases.retainSources(durable.projectId, durable.pendingResourceMutation)
                 if (durable.state == BuilderConstructionProjectState.CANCELLED) {
-                    books.releasePlanReservation(durable.plan)
+                    books.settleCancelledConstruction(durable)
                     constructionResources.forget(durable.projectId)
                     unlockConstruction(durable)
                 }
@@ -3034,11 +3141,12 @@ internal class BuilderToolsRuntime(
                     return@writeAsync
                 }
                 constructionIndex.install(durable)
+                // Preserve the exact physical sources, including when a failed journal
+                // transition falls back to operator recovery. Never pin the owner across worlds.
+                constructionPlayerLeases.retainSources(durable.projectId, durable.pendingResourceMutation)
                 constructionSiteDisplays.upsert(durable)
                 constructionMenus.refreshProject(durable.projectId)
                 notifyConstructionTransition(expected, durable)
-                // RECOVERY_REQUIRED deliberately retains the player/container lease. The durable
-                // receipt must remain isolated until an operator resolves the ambiguous value flow.
             },
         )
     }
@@ -3769,12 +3877,20 @@ internal class BuilderToolsRuntime(
             send(player, "construction.projects.teleport.world-unavailable")
             return
         }
+        val request = Any()
+        constructionRequests[player.uniqueId] = request
         val chunkLoads = BuilderConstructionTeleport.candidateColumns(project)
             .map { column -> (column.x shr 4) to (column.z shr 4) }
             .distinct()
-            .map { (x, z) -> world.getChunkAtAsync(x, z, true) }
+            .map { (x, z) -> world.getChunkAtAsync(x, z, false) }
         CompletableFuture.allOf(*chunkLoads.toTypedArray()).whenCompleteSync(taskScope) { _, loadFailure ->
-            if (!player.isOnline) return@whenCompleteSync
+            if (!constructionRequests.remove(player.uniqueId, request) || closed || player.isDead ||
+                !player.isOnline || Bukkit.getPlayer(player.uniqueId) !== player
+            ) return@whenCompleteSync
+            if (Bukkit.getWorld(world.uid) !== world) {
+                send(player, "construction.projects.teleport.world-unavailable")
+                return@whenCompleteSync
+            }
             val current = constructionProjects[project.projectId]
                 ?.takeIf { it.playerId == player.uniqueId && !it.terminal }
             if (loadFailure != null || current == null) {
@@ -3790,7 +3906,7 @@ internal class BuilderToolsRuntime(
                 return@whenCompleteSync
             }
             player.teleportAsync(destination).whenCompleteSync(taskScope) { success, teleportFailure ->
-                if (!player.isOnline) return@whenCompleteSync
+                if (player.isDead || !player.isOnline || Bukkit.getPlayer(player.uniqueId) !== player) return@whenCompleteSync
                 if (teleportFailure != null || success != true) {
                     send(player, "construction.projects.teleport.failed")
                 } else {
@@ -4054,6 +4170,8 @@ internal class BuilderToolsRuntime(
             // Draft startup installed exact holds while the global guard was in
             // place. Admit recovery now, before another native event can run.
             Bukkit.getOnlinePlayers().forEach {
+                returnExpiry.presence(it.uniqueId, true)
+                returns.schedule(it)
                 books.onPlayerAvailable(it)
                 checkBookVolumesLater(it)
             }
@@ -4487,6 +4605,8 @@ internal class BuilderToolsRuntime(
 
     @EventHandler(priority = EventPriority.LOWEST)
     fun onJoin(event: PlayerJoinEvent) {
+        returnExpiry.presence(event.player.uniqueId, true)
+        returns.schedule(event.player)
         if (!playerRecoveries.onPlayerAvailable(event.player)) books.onPlayerAvailable(event.player)
         checkBookVolumesLater(event.player)
     }
@@ -4523,6 +4643,8 @@ internal class BuilderToolsRuntime(
 
     @EventHandler(priority = EventPriority.MONITOR)
     fun onQuit(event: PlayerQuitEvent) {
+        interruptConstruction(event.player.uniqueId, retiring = true)
+        returnExpiry.presence(event.player.uniqueId, false)
         moveDirectionPicks.remove(event.player.uniqueId)
         pastePreview.clear(event.player.uniqueId)
         selectionTargets.remove(event.player.uniqueId)
@@ -4584,6 +4706,12 @@ internal class BuilderToolsRuntime(
             "system_books" to systemBookCount, "projects" to unfinishedProjects, "writes" to constructionWrites.size,
             "starts" to constructionStarts.size, "completions" to constructionCompletions.size,
             "locks" to constructionLocks.size, "rollbacks" to rollbackPending.size,
+            "world_waiting" to constructionIndex.unavailableCount,
+            "return_boxes" to constructionStore.returns.occupiedCount,
+            "return_staged" to constructionStore.returns.stagedCount,
+            "return_check" to returnActivity.lastCheck,
+            "return_pending" to constructionStore.returns.pendingCount,
+            "return_blocked" to constructionStore.returns.unavailableCount,
             "sample_stage" to (project?.state ?: "none"),
             "sample_progress" to (project?.let { "${it.cursor}/${it.steps.size}" } ?: "none"),
             "sample_blocker" to (blocker?.second ?: "none"),
@@ -4609,7 +4737,7 @@ internal class BuilderToolsRuntime(
                 BuilderToolsReloadBlocker.PENDING_PREVIEW
             selections.pendingCount > 0 || clipboardController.pendingCount > 0 || BuildingManager.pendingCount > 0 ->
                 BuilderToolsReloadBlocker.VOLATILE_PLAYER_STATE
-            builderConstructionReloadBlocked(constructionWrites.size + constructionStarts.size, constructionCompletions.size) ->
+            returns.inFlight > 0 || builderConstructionReloadBlocked(constructionWrites.size + constructionStarts.size, constructionCompletions.size) ->
                 BuilderToolsReloadBlocker.ACTIVE_CONSTRUCTION
             else -> null
         }
@@ -4675,6 +4803,11 @@ internal class BuilderToolsRuntime(
         }
         attempt(::publishRuntimeHealth)
         attempt { HandlerList.unregisterAll(this) }
+        attempt { constructionTickets.close() }
+        attempt { returnExpiry.close() }
+        attempt { returnActivity.close() }
+        attempt { returns.close() }
+        constructionRequests.clear()
         attempt { pastePreview.close() }
         attempt { selectionActionPanel?.close() }
         attempt { crownSelectionDialog?.close() }
@@ -4748,8 +4881,15 @@ internal class BuilderToolsRuntime(
         storageSealed = true
         // Native scopes are already sealed. This FIFO contains only accepted disk work
         // and SQL cleanup, whose completions do not require another server tick.
-        val storageDrain = storageExecutor.closeAsync(closeRegistry)
-        val actualCleanup = nativeDrains + storageDrain
+        val untouched = constructionResources.unattempted()
+        val storageDrain = storageExecutor.closeAsync {
+            try {
+                constructionStore.retireUnattempted(untouched, System.currentTimeMillis())
+            } finally {
+                closeRegistry()
+            }
+        }
+        val actualCleanup = nativeDrains + storageDrain + profileExecutor.closeAsync()
         CompletableFuture.allOf(*actualCleanup.toTypedArray()).whenComplete { _, failure ->
             if (failure == null) closeCompletion.complete(Unit) else closeCompletion.completeExceptionally(failure)
         }

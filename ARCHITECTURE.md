@@ -6,10 +6,12 @@ the files that normally change when a builder operation is added.
 
 ## Repository boundary
 
-ArcBuilder owns survival-friendly building tools and construction books. It is
-independent from the `ARC` monolith and consumes published `arc-core` modules
-for lifecycle, scheduling, text, player-state snapshots, SQL, logging, and
-health reporting.
+ArcBuilder owns survival-friendly building tools and construction books.
+It consumes published `arc-core` modules for lifecycle, scheduling, text,
+player-state snapshots, SQL, logging and health reporting. Only expiry reads
+the proxy history through the existing `ARC` plugin's public
+`PlayerTelemetryModule.storeOrNull()`. The accessor and telemetry DTOs are
+compile-only and stay with their provider. A missing provider pauses expiry.
 
 - Paper entry point: `src/main/kotlin/ru/ruscrafting/builder/paper/ArcBuilderPlugin.kt`
 - Builder module binding: `src/main/kotlin/ru/arc/buildertools/BuilderToolsModule.kt`
@@ -996,9 +998,90 @@ server thread. The initial PREPARED record is validated, encoded and committed
 on the existing storage executor; pending player starts and construction writes
 fence duplicate starts and reload. Only a confirmed durable record enters the
 ordinary construction tick loop. That loop reconciles the exact inventory
-receipt before debiting and commits ACTIVE asynchronously. Offline players retry;
-a changed receipt cancels without world writes. An unknown initial commit keeps
-the reservation/area held and blocks recovery-sensitive work.
+receipt before debiting and commits ACTIVE asynchronously. A new receipt must
+match the entire source inventory **before** the first debit. Dropping the last
+item can create the same image as the intended debit. A move, departure or death
+before the attempt cancels an unspent book or returns its material step to
+WAITING_MATERIALS. During an orderly shutdown the final storage task retires
+only tokens that the live service knows were never attempted. A crash without
+that proof leaves an ambiguous exchange for review. A confirmed pre-debit
+cancellation releases the reservation and does not start the cooldown. The
+cooldown is unchanged for an activated book or a legacy cancellation without
+a debit flag.
+
+### Leaving a construction
+
+The construction heartbeat renews a loaded site's chunk tickets while its live
+owner is nearby. The grace period is 120 seconds after the last observation.
+Only already loaded chunks with both surrounding rings loaded can be held.
+The cap is 16 per site and 64 total. Stops, pauses, retirement of the exact
+world instance and runtime close release leases. The scene itself owns no
+tickets. Work needing an unloaded chunk waits for the existing world. A pending
+teleport never generates missing terrain or follows an old player connection.
+
+Every project stays bound to its original world UUID. If the dimension is gone,
+the historical card shows its progress and coordinates, with no navigation.
+The project is omitted from the active tick and owner admission indexes. Its
+area and physical holders retain their exact world identity. Restoring a world
+by name, rewriting a receipt or issuing a replacement manually is never part of
+startup recovery.
+
+### Personal construction returns
+
+An OUTPUT_PENDING record exists only after the actual terrain change. Verify
+the current block, including owned metadata, before advancing. A door or bed
+companion yielding a replacement must also match its prior atomic primary.
+The worker stages the item by project UUID and zero-based cursor, then commits
+the cursor. Only that read-back advance makes a deposit spendable. A restart
+between writes keeps it separate from stock until the world check succeeds.
+Startup joins the two journals and the next account write folds in the proof.
+The high-water mark survives collection and expiry. Legacy DELIVERING_OUTPUT only observes the existing
+after image. A missing item cannot prove that the first delivery failed.
+Legacy WAITING_OUTPUT_SPACE could also be written after an uncertain delivery
+and requires review.
+
+The backend owning the site keeps a journal in
+`data/builder-construction-returns/<player UUID>.json`. A malformed account
+is quarantined independently. The player's chest is available via
+`/builder projects` and `/builder returns`, including after completion.
+The item plan uses exact metadata and storage slots. The worker reserves a
+token and quantity, Paper rechecks session identity and every slot, then
+applies one inventory change. Only a verified durable inventory and matching
+token allow the journal to subtract the delivered portion. A failed claim
+before mutation releases its reservation. An uncertain claim after mutation
+retains it until the exact receipt is confirmed. Never restore slot snapshots
+over a newer session and never reinsert an uncertain delivery.
+
+Spawn and Survival set `safety.require-husksync`. A missing or incompatible
+provider closes the affected path. HuskSync 4.1 shares the receipt as custom
+data under `arc:builder_returns` with a separate token per issuing backend.
+The SQL check runs on a separate worker and verifies the saved snapshot ID
+and data. A non-blocking timer separates the return snapshot from a later
+disconnect even on second-precision databases. The session, current snapshot
+and clock are checked again before insertion. On standalone servers only, native local saves are verified against
+the player data file. This is separate from the construction journal.
+
+Every five minutes a pass considers up to 16 unreserved balances. It requires
+30 full days without network activity, fresh proxy observations, an intact
+activity history and matching reads of the account revision and session.
+Login and logout fence local work. A recent observation, missing history,
+unavailable service or ambiguous exchange preserves the balance. Expiry clears
+only confirmed remaining stock, keeps the cursor and schedules one notice.
+Debug fields `world_waiting`, `return_boxes`, `return_staged`, `return_pending`
+and `return_blocked` report counts without scanning directories on Paper.
+`return_check` gives the last activity check result. The current telemetry API
+preserves the first gap indefinitely. With a recorded gap, keep the items
+until the writer can prove a new continuous interval. Never clear a gap by age.
+
+The history API reports one logical proxy writer even on networks with
+multiple ingress processes. Its closed interval can lag by up to 120 seconds.
+Delivered events in that interval's tail, live roster changes, active leases
+and fresh activity timestamps veto expiry. These services and the local
+journal have no common transaction. A lost event on every independent
+source or a new connection during the final filesystem commit cannot be
+excluded by the network APIs.
+
+### Site visuals
 
 Construction-site outlines and both plaque faces use `PaperPacketDisplays`:
 no native Display entities, chunk loads or chunk tickets. Adjacent native Interaction

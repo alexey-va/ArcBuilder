@@ -55,6 +55,7 @@ internal object BuilderConstructionTeleport {
         val centerZ = positions.sumOf { it.z.toLong() }.toDouble() / positions.size + 0.5
 
         return candidateColumns(project).firstNotNullOfOrNull { column ->
+            if (!world.isChunkLoaded(column.x shr 4, column.z shr 4)) return@firstNotNullOfOrNull null
             yCandidates.firstNotNullOfOrNull { y ->
                 val feet = world.getBlockAt(column.x, y, column.z)
                 val head = world.getBlockAt(column.x, y + 1, column.z)

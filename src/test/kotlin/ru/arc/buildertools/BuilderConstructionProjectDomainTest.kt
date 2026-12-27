@@ -143,7 +143,8 @@ class BuilderConstructionProjectDomainTest : FunSpec({
     test("missing input and full output storage pause without losing the current step") {
         val active = prepared().activated(createdAt + 1)
         val waitingMaterial = active.waitingForMaterials(createdAt + 2)
-        val outputPending = active.outputPending(refund, createdAt + 3)
+        shouldThrow<IllegalArgumentException> { active.outputPending(refund, createdAt + 3) }
+        val outputPending = active.advanced(createdAt + 2).outputPending(refund, createdAt + 3)
         val waitingOutput = outputPending.waitingForOutput(createdAt + 4)
         val delivering = waitingOutput.deliveringOutput(mutation(refund, insert = true), createdAt + 5)
         val delivered = delivering.outputDelivered(createdAt + 6)
@@ -151,13 +152,13 @@ class BuilderConstructionProjectDomainTest : FunSpec({
         waitingMaterial.cursor shouldBe 0
         waitingMaterial.state shouldBe BuilderConstructionProjectState.WAITING_MATERIALS
         shouldThrow<IllegalArgumentException> { waitingMaterial.activated(createdAt + 3) }
-        waitingOutput.cursor shouldBe 0
+        waitingOutput.cursor shouldBe 1
         waitingOutput.pendingOutput shouldBe refund
         delivering.state shouldBe BuilderConstructionProjectState.DELIVERING_OUTPUT
         delivering.pendingOutput shouldBe refund
-        delivered.cursor shouldBe 1
+        delivered.cursor shouldBe 2
         delivered.pendingOutput shouldBe null
-        delivered.state shouldBe BuilderConstructionProjectState.ACTIVE
+        delivered.state shouldBe BuilderConstructionProjectState.COMPLETED
     }
 
     test("project validates exact step exchange against the preview plan") {

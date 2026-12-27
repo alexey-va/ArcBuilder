@@ -62,8 +62,11 @@ internal data class BuilderResourceMutation(
     val amount: BuilderItemAmount,
     val insert: Boolean,
     val sources: List<BuilderResourceInventoryMutation>,
+    /** Distinguish an in-process, not-yet-attempted debit from a journal replay. */
+    val debitId: UUID? = null,
 ) {
     fun validated(projectPlayerId: UUID): BuilderResourceMutation = apply {
+        require(!insert || debitId == null)
         amount.validated()
         require(sources.size in 1..MAX_MUTATION_SOURCES) {
             "Builder construction resource mutation source count is invalid"

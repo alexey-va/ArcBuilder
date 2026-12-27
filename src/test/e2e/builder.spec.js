@@ -70,6 +70,29 @@ function itemCount(player, material) {
   return player.bot.inventory.items().filter(item => item.name === material).reduce((n, item) => n + item.count, 0);
 }
 
+test('a player without an active site can inspect and click the personal returns chest', async ({ player, signal }) => {
+  await grantReplacement(player);
+  const empty = 'No returns here. Check the server you built on.';
+  const before = itemCount(player, 'chest');
+  player.chat('/builder returns');
+  await expect(player).toHaveReceivedMessage(empty);
+  player.chat('/builder projects');
+  await waitUntil(() => player.bot.currentWindow?.slots[47]?.name === 'chest', {
+    signal, timeout: 10000, message: 'Personal returns chest did not arrive in the projects menu',
+  });
+  const window = player.bot.currentWindow;
+  assert.equal(window.inventoryStart, 54);
+  assert.equal(window.slots[10]?.name, 'barrier');
+  const since = player.messageBuffer.length;
+  await player.bot.clickWindow(47, 0, 0);
+  await expect(player).toHaveReceivedMessage(empty, { since });
+  await waitUntil(() => window.slots[47]?.name === 'chest' && !window.selectedItem, {
+    signal, timeout: 10000, message: 'The menu icon moved into the player inventory',
+  });
+  player.bot.closeWindow(window);
+  assert.equal(itemCount(player, 'chest'), before);
+});
+
 test('a second builder cannot confirm the owner’s preview and undo reclaims the refund exactly once', async ({ player, server, createPlayer, signal }) => {
   await selectReplacement(player, server, signal);
   const observer = await createPlayer({ username: 'BuildObserver' });

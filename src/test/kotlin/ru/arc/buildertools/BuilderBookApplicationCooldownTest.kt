@@ -28,6 +28,18 @@ class BuilderBookApplicationCooldownTest : StringSpec({
         ) shouldBe Duration.ZERO
     }
 
+    "only a proven before-debit cancellation frees the book cooldown" {
+        val id = UUID.randomUUID()
+        val time = 1_800_000_100_000L
+        val initial = project(id, time)
+        fun remaining(record: BuilderConstructionProjectRecord) = BuilderBookApplicationCooldown.remaining(
+            id, listOf(record), time + 60_000, Duration.ofHours(12), false,
+        )
+        remaining(initial.copy(bookDebited = false).cancelled(time + 1)) shouldBe Duration.ZERO
+        remaining(initial.cancelled(time + 1)) shouldBe Duration.ofMinutes(719)
+        remaining(initial.activated(time + 1).cancelled(time + 2)) shouldBe Duration.ofMinutes(719)
+    }
+
     "operator bypass and another player's projects do not block application" {
         val playerId = UUID.randomUUID()
         val now = 1_800_000_100_000L

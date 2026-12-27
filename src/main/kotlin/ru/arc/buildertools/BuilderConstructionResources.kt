@@ -22,10 +22,15 @@ internal class BuilderConstructionResources(
     private val maxContainerProbesPerCall: Int = 512,
     private val maxCachedContainersPerProject: Int = DEFAULT_CONSTRUCTION_MAX_CACHED_CONTAINERS_PER_PROJECT,
     private val maxResolvedContainersPerCall: Int = DEFAULT_CONSTRUCTION_MAX_RESOLVED_CONTAINERS_PER_CALL,
+    private val playerReady: (Player) -> Boolean = { true },
     private val blockProvider: (World, Int, Int, Int) -> Block = World::getBlockAt,
 ) {
     private val containerScans = mutableMapOf<UUID, ContainerScan>()
     private val boundsByProject = mutableMapOf<UUID, ProjectBounds>()
+    private data class FreshDebit(val id: UUID, val playerId: UUID?, var interrupted: Boolean = false)
+    private val freshDebits = mutableMapOf<UUID, FreshDebit>()
+    private val attemptedDebits = mutableMapOf<UUID, UUID>()
+    fun unattempted(): Map<UUID, UUID> = freshDebits.mapValues { it.value.id }
 
     init {
         require(containerRadius in 1..16) { "Builder construction container radius is invalid" }
@@ -58,7 +63,11 @@ internal class BuilderConstructionResources(
         playerId: UUID,
         project: BuilderConstructionProjectRecord,
         input: BuilderItemAmount,
-    ): Boolean = prepareInput(playerId, project, input) != null
+    ): Boolean {
+        val sources = listOfNotNull(nearbyPlayerSource(playerId, project))
+        return planExchange(sources, input, insert = false) != null ||
+            planExchange(sources + containerSources(playerId, project), input, insert = false) != null
+    }
 
     fun storeOutput(
         playerId: UUID,
@@ -80,8 +89,9 @@ internal class BuilderConstructionResources(
         input: BuilderItemAmount,
     ): BuilderResourceMutation? {
         val playerSources = listOfNotNull(nearbyPlayerSource(playerId, project))
-        return planExchange(playerSources, input, insert = false)
-            ?: planExchange(playerSources + containerSources(playerId, project), input, insert = false)
+        val mutation = planExchange(playerSources, input, insert = false)
+            ?: planExchange(playerSources + containerSources(playerId, project), input, insert = false) ?: return null
+        return trackDebit(project, mutation)
     }
 
     fun prepareOutput(
@@ -102,12 +112,62 @@ internal class BuilderConstructionResources(
         sources = listOfNotNull(playerSource(playerId, project, requireNearProject = false)),
         amount = input,
         insert = false,
-    )
+    )?.let { trackDebit(project, it) }
+
+    private fun trackDebit(project: BuilderConstructionProjectRecord, mutation: BuilderResourceMutation): BuilderResourceMutation {
+        val id = UUID.randomUUID()
+        val owner = mutation.sources.firstNotNullOfOrNull { it.playerId }
+        freshDebits[project.projectId] = FreshDebit(id, owner)
+        return mutation.copy(debitId = id)
+    }
+
+    fun interrupt(playerId: UUID) {
+        freshDebits.values.forEach { if (it.playerId == playerId) it.interrupted = true }
+    }
+
+    /** No debit was attempted. Even if its chunk left memory, this receipt can be discarded. */
+    fun interruptedTarget(project: BuilderConstructionProjectRecord, now: Long): BuilderConstructionProjectRecord? {
+        val debit = freshDebits[project.projectId] ?: return null
+        if (!debit.interrupted || debit.id != project.pendingResourceMutation?.debitId) return null
+        return when (project.state) {
+            BuilderConstructionProjectState.PREPARED -> project.cancelled(now)
+            BuilderConstructionProjectState.INPUT_PREPARED -> project.waitingForMaterials(now)
+            else -> null
+        }
+    }
+
+    fun committed(project: BuilderConstructionProjectRecord) {
+        if (attemptedDebits[project.projectId] != project.pendingResourceMutation?.debitId) {
+            attemptedDebits.remove(project.projectId)
+        }
+        val debit = freshDebits[project.projectId] ?: return
+        if (debit.id != project.pendingResourceMutation?.debitId) freshDebits.remove(project.projectId)
+    }
 
     fun reconcile(
         project: BuilderConstructionProjectRecord,
         mutation: BuilderResourceMutation,
-    ): BuilderResourceMutationResult = reconcile(project, mutation, forward = true)
+    ): BuilderResourceMutationResult = if (project.state == BuilderConstructionProjectState.DELIVERING_OUTPUT) {
+        observeLegacyDelivery(project, mutation)
+    } else reconcile(project, mutation, forward = true)
+
+    fun observeLegacyDelivery(
+        project: BuilderConstructionProjectRecord,
+        mutation: BuilderResourceMutation,
+    ): BuilderResourceMutationResult {
+        require(project.state == BuilderConstructionProjectState.DELIVERING_OUTPUT && mutation.insert &&
+            project.pendingResourceMutation == mutation)
+        for (receipt in mutation.validated(project.playerId).sources) {
+            when (val source = resolveMutationSource(project, receipt)) {
+                is ResourceSourceResolution.Ready -> if (!matchesSnapshot(source.source.inventory, receipt.after)) {
+                    return BuilderResourceMutationResult.CONFLICT
+                }
+                ResourceSourceResolution.Conflict -> return BuilderResourceMutationResult.CONFLICT
+                ResourceSourceResolution.Retry -> return BuilderResourceMutationResult.RETRY
+            }
+        }
+        return BuilderResourceMutationResult.APPLIED
+    }
 
     fun rollback(
         project: BuilderConstructionProjectRecord,
@@ -115,6 +175,8 @@ internal class BuilderConstructionResources(
     ): BuilderResourceMutationResult = reconcile(project, mutation, forward = false)
 
     fun forget(projectId: UUID) {
+        freshDebits.remove(projectId)
+        attemptedDebits.remove(projectId)
         containerScans.remove(projectId)
         boundsByProject.remove(projectId)
     }
@@ -163,7 +225,9 @@ internal class BuilderConstructionResources(
         project: BuilderConstructionProjectRecord,
         requireNearProject: Boolean,
     ): ResourceInventory? {
-        val player = onlinePlayerProvider(playerId)?.takeIf(Player::isOnline) ?: return null
+        val player = onlinePlayerProvider(playerId)?.takeIf {
+            it.uniqueId == playerId && it.isOnline && !it.isDead && playerReady(it)
+        } ?: return null
         if (requireNearProject && !isNearProject(player, project)) return null
         return ResourceInventory(
             inventory = player.inventory,
@@ -175,7 +239,7 @@ internal class BuilderConstructionResources(
             ),
             stillUsable = {
                 val current = onlinePlayerProvider(playerId)
-                current != null && current.isOnline && current.uniqueId == playerId &&
+                current === player && player.isOnline && !player.isDead && playerReady(player) &&
                     (!requireNearProject || isNearProject(current, project))
             },
         )
@@ -187,11 +251,17 @@ internal class BuilderConstructionResources(
         forward: Boolean,
     ): BuilderResourceMutationResult {
         val mutation = rawMutation.validated(project.playerId)
+        val fresh = freshDebits[project.projectId]?.takeIf { forward && it.id == mutation.debitId }
+        if (fresh?.interrupted == true) return BuilderResourceMutationResult.STALE
+        if (forward && !mutation.insert && fresh == null &&
+            (mutation.debitId == null || attemptedDebits[project.projectId] != mutation.debitId)
+        ) return BuilderResourceMutationResult.CONFLICT
         val resolved = mutableListOf<Pair<ResourceInventory, BuilderResourceInventoryMutation>>()
         for (source in mutation.sources) {
             when (val resolution = resolveMutationSource(project, source)) {
                 is ResourceSourceResolution.Ready -> resolved += resolution.source to source
-                ResourceSourceResolution.Retry -> return BuilderResourceMutationResult.RETRY
+                ResourceSourceResolution.Retry -> return if (fresh != null && source.kind == BuilderResourceSourceKind.PLAYER)
+                    BuilderResourceMutationResult.STALE else BuilderResourceMutationResult.RETRY
                 ResourceSourceResolution.Conflict -> return BuilderResourceMutationResult.CONFLICT
             }
         }
@@ -204,15 +274,25 @@ internal class BuilderConstructionResources(
         }
         val desiredMatches = states.map { if (forward) it.after else it.before }
         val baselineMatches = states.map { if (forward) it.before else it.after }
+        // A dropped book/last block can look *exactly* like a successful debit. We know
+        // there has been no write yet. Require all preimages before touching any source.
+        if (fresh != null && !baselineMatches.all { it }) return BuilderResourceMutationResult.STALE
         if (desiredMatches.all { it }) return BuilderResourceMutationResult.APPLIED
+        // Once a debit started, a restored preimage can be newly acquired stock. Only the
+        // exact postimage is safe to observe again. Never remove a second item on retry.
+        if (forward && !mutation.insert && fresh == null) return BuilderResourceMutationResult.CONFLICT
         if (states.indices.any { !desiredMatches[it] && !baselineMatches[it] }) {
-            return if (forward && desiredMatches.none { it }) {
+            return if (forward && mutation.debitId == null && desiredMatches.none { it }) {
                 BuilderResourceMutationResult.STALE
             } else {
                 BuilderResourceMutationResult.CONFLICT
             }
         }
 
+        if (fresh != null) {
+            freshDebits.remove(project.projectId)
+            attemptedDebits[project.projectId] = fresh.id
+        }
         try {
             resolved.indices.forEach { index ->
                 if (desiredMatches[index]) return@forEach
@@ -283,7 +363,7 @@ internal class BuilderConstructionResources(
         else -> current.amount == expected.amount && current.isSimilar(expected)
     }
 
-    private fun isNearProject(player: Player, project: BuilderConstructionProjectRecord): Boolean {
+    fun isNearProject(player: Player, project: BuilderConstructionProjectRecord): Boolean {
         val bounds = boundsOf(project)
         if (player.world.uid != bounds.worldId) return false
         val location = player.location
@@ -542,8 +622,8 @@ internal class BuilderConstructionResources(
         }
     }
 
-    private companion object {
-        val SUPPORTED_CONTAINERS = setOf(Material.CHEST, Material.TRAPPED_CHEST, Material.BARREL)
+    companion object {
+        private val SUPPORTED_CONTAINERS = setOf(Material.CHEST, Material.TRAPPED_CHEST, Material.BARREL)
         val BLOCK_POSITION_ORDER = compareBy<BuilderBlockPos>(BuilderBlockPos::x)
             .thenBy(BuilderBlockPos::y)
             .thenBy(BuilderBlockPos::z)

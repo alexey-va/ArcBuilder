@@ -458,7 +458,66 @@ class BuilderConstructionResourcesTest : FunSpec({
         }
     }
 
-    test("JSON crash replay applies a pending player receipt once in a fresh resource service") {
+    test("dropping the last book or material during preparation is never mistaken for a successful debit") {
+        withResourcePaper { paper ->
+            val world = paper.addSimpleWorld("construction-exact-drop")
+            val player = paper.server.addPlayer("DroppedBook")
+            player.teleport(Location(world, 0.5, 64.0, 1.5))
+            val stone = BuilderItemCodec.aggregate(listOf(ItemStack(Material.STONE))).single()
+            val record = project(player.uniqueId, world.uid, stone)
+            val resources = BuilderConstructionResources(4, 48.0, { world }, { player }, { _, _ -> true })
+            player.inventory.setItem(0, ItemStack(Material.BOOK))
+            val bookReceipt = checkNotNull(resources.preparePlayerDebit(player.uniqueId, record, record.bookCost))
+            player.inventory.setItem(0, null)
+            resources.reconcile(record, bookReceipt) shouldBe BuilderResourceMutationResult.STALE
+            player.inventory.setItem(0, ItemStack(Material.STONE))
+            val receipt = checkNotNull(resources.prepareInput(player.uniqueId, record, stone))
+            player.inventory.setItem(0, null)
+            resources.reconcile(record, receipt) shouldBe BuilderResourceMutationResult.STALE
+            player.inventory.isEmpty shouldBe true
+        }
+    }
+
+    test("interruption invalidates even an identical inventory restored on reconnect and permits a new plan") {
+        withResourcePaper { paper ->
+            val world = paper.addSimpleWorld("construction-new-session")
+            val player = paper.server.addPlayer("NewSession")
+            player.teleport(Location(world, 0.5, 64.0, 1.5))
+            val stone = BuilderItemCodec.aggregate(listOf(ItemStack(Material.STONE))).single()
+            val record = project(player.uniqueId, world.uid, stone)
+            var synced = false
+            val resources = BuilderConstructionResources(4, 48.0, { world }, { player }, { _, _ -> true },
+                playerReady = { synced })
+            player.inventory.setItem(0, ItemStack(Material.BOOK))
+            resources.preparePlayerDebit(player.uniqueId, record, record.bookCost) shouldBe null
+            synced = true
+            val initial = record.copy(bookDebited = false).activationPrepared(
+                checkNotNull(resources.preparePlayerDebit(player.uniqueId, record, record.bookCost)),
+            )
+            resources.interrupt(player.uniqueId)
+            val cancelled = checkNotNull(resources.interruptedTarget(initial, record.updatedAtMillis + 1))
+            cancelled.state shouldBe BuilderConstructionProjectState.CANCELLED
+            cancelled.bookDebited shouldBe false
+            player.inventory.getItem(0)?.type shouldBe Material.BOOK
+            resources.forget(initial.projectId)
+            val active = record.activated(record.updatedAtMillis + 2)
+            player.inventory.setItem(0, ItemStack(Material.STONE))
+            val debit = checkNotNull(resources.prepareInput(player.uniqueId, active, stone))
+            val pending = active.inputPrepared(debit, active.updatedAtMillis + 1)
+            resources.interrupt(player.uniqueId)
+            resources.reconcile(pending, debit) shouldBe BuilderResourceMutationResult.STALE
+            val waiting = checkNotNull(resources.interruptedTarget(pending, pending.updatedAtMillis + 1))
+            waiting.state shouldBe BuilderConstructionProjectState.WAITING_MATERIALS
+            resources.committed(waiting)
+            player.inventory.getItem(0)?.type shouldBe Material.STONE
+            resources.removeInput(player.uniqueId, waiting, stone) shouldBe true
+            player.inventory.isEmpty shouldBe true
+            resources.interrupt(player.uniqueId)
+            resources.interruptedTarget(pending, pending.updatedAtMillis + 2) shouldBe null
+        }
+    }
+
+    test("a new service cannot infer an attempted debit from either inventory image after a crash") {
         withResourcePaper { paper ->
             val world = paper.addSimpleWorld("construction-receipt-json-replay")
             world.getChunkAt(0, 0).load()
@@ -489,9 +548,20 @@ class BuilderConstructionResourcesTest : FunSpec({
                 onlinePlayerProvider = { player },
                 canOpenContainer = { _, _ -> true },
             )
-            restartedResources.reconcile(reloaded, checkNotNull(reloaded.pendingResourceMutation)) shouldBe
-                BuilderResourceMutationResult.APPLIED
+            val saved = checkNotNull(reloaded.pendingResourceMutation)
+            // Both the old format and a new debit whose session was lost are ambiguous.
+            for (recorded in listOf(saved, saved.copy(debitId = null))) {
+                restartedResources.reconcile(reloaded.copy(pendingResourceMutation = recorded), recorded) shouldBe
+                    BuilderResourceMutationResult.CONFLICT
+            }
             player.inventory.all(Material.STONE).values.sumOf(ItemStack::getAmount) shouldBe 0
+            player.inventory.setItem(0, ItemStack(Material.STONE))
+            for (recorded in listOf(saved, saved.copy(debitId = null))) {
+                restartedResources.reconcile(reloaded.copy(pendingResourceMutation = recorded), recorded) shouldBe
+                    BuilderResourceMutationResult.CONFLICT
+            }
+            resources.reconcile(project, receipt) shouldBe BuilderResourceMutationResult.CONFLICT
+            player.inventory.getItem(0)?.amount shouldBe 1
         }
     }
 

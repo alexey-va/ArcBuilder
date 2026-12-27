@@ -37,6 +37,10 @@ confirmation and creates no undo record. Insufficient materials
 leave both blocks and inventory untouched; supplying the missing item allows
 one commit, and a repeated confirmation cannot duplicate returned materials.
 
+The projects journey opens an empty six-row menu, checks the personal chest
+in slot 47 and clicks it. Both the command and menu must explain which server
+owns returns. The test verifies that the chest icon cannot be taken.
+
 Paid material purchases, protection integrations, build-book placement and
 database recovery remain outside this suite. Existing JVM and MySQL tests
 remain in place.

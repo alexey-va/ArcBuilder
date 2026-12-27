@@ -47,6 +47,7 @@ internal interface BuilderBookLifecycleHost {
     fun currentSelectionPoints(player: Player): BuilderSelectionPoints
     fun startJournaledOperation(player: Player, plan: BuilderPlan, plannedMode: GameMode)
     fun localJournalRecord(operationId: UUID): BuilderJournalRecord?
+    fun localConstructionProject(operationId: UUID): BuilderConstructionProjectRecord?
     fun awaitingPlayerRecovery(operationId: UUID): Boolean
     fun recoveryInProgress(): Boolean
     fun send(player: Player, path: String, values: Map<String, Component> = emptyMap())
@@ -126,6 +127,7 @@ internal class BuilderBookLifecycle(
     val recoveryIsolationReady: CompletableFuture<Unit> get() = drafts.isolationReady
     private var registry: BuilderBookRegistry? = null
     private var releaseQueue: BuilderBookReleaseQueue? = null
+    private val reservationScan = BuilderBookReservationScan()
     private var mintCoordinator: BuilderBookMintCoordinator? = null
     private var statusVerifier: BuilderBookStatusVerifier? = null
     private var auctionCoordinator: BuilderBookAuctionCoordinator? = null
@@ -355,6 +357,7 @@ internal class BuilderBookLifecycle(
             fail("book.registry-unavailable")
         }
         operationLocks.lockBook(player.uniqueId)
+        reservationScan.noteLive(plan.id)
         activeRegistry.oneTimeUses.claim(BuilderBookOneTimeUse.request(plan, serverName)).whenComplete { result, failure ->
             taskScope.runSync {
                 if (failure != null || result == null) {
@@ -370,10 +373,15 @@ internal class BuilderBookLifecycle(
                     send(player, if (result == OneTimeUseClaimResult.IdentityConflict) "book.stale" else "book.duplicate")
                     return@runSync
                 }
-                if (!player.isOnline) {
+                if (!player.isOnline || player.isDead || player.gameMode != plannedMode ||
+                    plan.expiresAtMillis <= System.currentTimeMillis()
+                ) {
                     releasePlanReservation(plan)
                     operationLocks.unlockBook(player.uniqueId)
                     operationLocks.unlock(plan)
+                    if (player.isOnline && !player.isDead) {
+                        send(player, if (player.gameMode != plannedMode) "errors.game-mode-changed" else "errors.expired")
+                    }
                     return@runSync
                 }
                 operationLocks.unlockBook(player.uniqueId)
@@ -393,6 +401,55 @@ internal class BuilderBookLifecycle(
             return
         }
         queue.request(BuilderBookOneTimeUse.claim(plan, serverName))
+    }
+
+    /** The durable CANCELLED record is also the retry evidence if SQL is unavailable before shutdown. */
+    fun settleCancelledConstruction(project: BuilderConstructionProjectRecord) {
+        val instanceId = project.plan.bookInstanceId ?: return
+        val activeRegistry = registry ?: return
+        val serverName = ARC.serverName ?: return
+        if (closed || !registryReady || project.state != BuilderConstructionProjectState.CANCELLED) return
+        reservationScan.noteLive(project.projectId)
+        activeRegistry.loadInstance(instanceId).whenComplete { instance, failure ->
+            taskScope.runSync {
+                if (closed || ARC.serverName != serverName) return@runSync
+                if (failure != null || instance == null) {
+                    warn(
+                        "Builder-book cancellation needs reservation verification: operation={} type={}",
+                        project.projectId, BuilderToolsFailureType.of(failure),
+                    )
+                    return@runSync
+                }
+                settleConstructionReservation(serverName, instance, project, host.localJournalRecord(project.projectId)?.plan)
+            }
+        }
+    }
+
+    private fun settleConstructionReservation(
+        serverName: String,
+        instance: BuilderBookInstance,
+        project: BuilderConstructionProjectRecord?,
+        legacyPlan: BuilderPlan?,
+    ): Boolean {
+        when (BuilderConstructionReservation.resolve(serverName, instance, project, legacyPlan)) {
+            BuilderConstructionReservation.OTHER_OPERATION -> return false
+            BuilderConstructionReservation.HOLD -> if (project?.state == BuilderConstructionProjectState.CANCELLED) {
+                warn("Builder-book cancellation retained an unverified reservation: operation={}", project.projectId)
+            }
+            BuilderConstructionReservation.RELEASE -> releasePlanReservation(checkNotNull(project).plan)
+            BuilderConstructionReservation.CONSUME -> {
+                val plan = checkNotNull(project).plan
+                commitPlanReservation(plan) { consumed, failure ->
+                    if (!consumed) {
+                        warn(
+                            "Builder-book cancellation requires consumption recovery: operation={} type={}",
+                            plan.id, BuilderToolsFailureType.of(failure),
+                        )
+                    }
+                }
+            }
+        }
+        return true
     }
 
     fun commitPlanReservation(plan: BuilderPlan, complete: (Boolean, Throwable?) -> Unit) {
@@ -429,7 +486,7 @@ internal class BuilderBookLifecycle(
     }
 
     fun onGeneralRecoveryFinished() {
-        if (registryReady) reconcileReservations()
+        reconcileReservations()
     }
 
     fun rejectUnsafeAuctionSale(player: Player) {
@@ -806,6 +863,7 @@ internal class BuilderBookLifecycle(
             serverName = serverName,
         )
         completed(true)
+        reservationScan.noteLive(transactionId)
         activeRegistry.oneTimeUses.claim(sourceClaimRequest).whenComplete { reservation, failure ->
             taskScope.runSync {
                 if (failure != null || reservation == null) {
@@ -1140,7 +1198,7 @@ internal class BuilderBookLifecycle(
                 auctionCoordinator?.start()
                 recoverOpenMints()
                 Bukkit.getOnlinePlayers().forEach(::recoverDeliveries)
-                if (!host.recoveryInProgress()) reconcileReservations()
+                reconcileReservations()
             }
         }
     }
@@ -1419,8 +1477,11 @@ internal class BuilderBookLifecycle(
     private fun reconcileReservations() {
         val activeRegistry = registry ?: return
         val serverName = ARC.serverName ?: return
+        if (closed || !reservationScan.begin(registryReady, host.recoveryInProgress())) return
         activeRegistry.reservedForServer(serverName).whenComplete { reservations, failure ->
             taskScope.runSync {
+                val live = reservationScan.finish()
+                if (closed || ARC.serverName != serverName) return@runSync
                 if (failure != null || reservations == null) {
                     recoveryBlocked = true
                     error(
@@ -1429,21 +1490,22 @@ internal class BuilderBookLifecycle(
                     )
                     return@runSync
                 }
-                reservations.forEach { instance -> reconcileReservation(instance) }
+                reservations.forEach { instance ->
+                    val operationId = instance.reservationOperationId ?: return@forEach
+                    if (operationId !in live) reconcileReservation(instance, serverName)
+                }
             }
         }
     }
 
-    private fun reconcileReservation(instance: BuilderBookInstance) {
+    private fun reconcileReservation(instance: BuilderBookInstance, serverName: String) {
         val activeRegistry = registry ?: return
         val operationId = instance.reservationOperationId ?: return
         val localRecord = host.localJournalRecord(operationId)
+        val project = host.localConstructionProject(operationId)
+        if (settleConstructionReservation(serverName, instance, project, localRecord?.plan)) return
         if (localRecord != null && localRecord.plan.bookInstanceId == instance.instanceId) {
             if (localRecord.phase == BuilderJournalPhase.COMMITTED) {
-                val serverName = instance.reservationServer ?: run {
-                    recoveryBlocked = true
-                    return
-                }
                 activeRegistry.oneTimeUses.commit(BuilderBookOneTimeUse.claim(localRecord.plan, serverName))
                     .whenComplete { consumed, failure ->
                         taskScope.runSync {

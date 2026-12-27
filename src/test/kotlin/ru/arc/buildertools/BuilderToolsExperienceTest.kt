@@ -32,6 +32,7 @@ class BuilderToolsExperienceTest : FunSpec({
             "undo",
             "status",
             "projects",
+            "returns",
         )
         BuilderRootCommand.parse("WAND") shouldBe BuilderRootCommand.WAND
         BuilderRootCommand.parse("MOVE") shouldBe BuilderRootCommand.MOVE

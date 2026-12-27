@@ -58,6 +58,7 @@ class BuilderCommandBoundaryMockBukkitTest : FunSpec({
             var started = System.currentTimeMillis() - Duration.ofHours(1).toMillis()
             val previous = mockk<BuilderConstructionProjectRecord> {
                 every { playerId } returns player.uniqueId
+                every { state } returns BuilderConstructionProjectState.COMPLETED
                 every { applicationStartedAtMillis } answers { started }
             }
             var recordReads = 0

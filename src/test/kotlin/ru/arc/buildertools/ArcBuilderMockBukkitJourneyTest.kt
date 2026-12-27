@@ -88,6 +88,94 @@ private fun legacySystemBook(data: BuildBookData): ItemStack =
  * External MySQL contracts deliberately stay in the GitHub-CI integration suite.
  */
 class ArcBuilderMockBukkitJourneyTest : FunSpec({
+    test("projects and returns commands reach the owner's chest even with no projects and a full inventory") {
+        strictMockBukkit(open = { ArcBuilderJourney.open() }) { journey ->
+            val store = journey.constructionStore().returns
+            val sand = BuilderItemCodec.aggregate(listOf(ItemStack(Material.SAND, 23))).single()
+            val serializer = PlainTextComponentSerializer.plainText()
+            for ((index, mode) in listOf(GameMode.SURVIVAL, GameMode.CREATIVE).withIndex()) {
+                val player = journey.builder("ChestUser$index", mode)
+                fun feedback() = generateSequence { player.nextComponentMessage() }.joinToString(" ") {
+                    serializer.serialize(it)
+                }
+                feedback()
+                journey.command(player, "builder returns") shouldBe true
+                feedback() shouldContain "Здесь возвратов нет. Проверьте сервер стройки"
+                player.inventory.storageContents = Array(36) { ItemStack(Material.STONE, 64) }
+                store.update(player.uniqueId) { it.credit(UUID.randomUUID(), 116, sand, System.currentTimeMillis()) }
+                journey.command(player, "builder projects") shouldBe true
+                val top = player.openInventory.topInventory
+                top.getItem(10)?.type shouldBe Material.BARRIER
+                val chest = checkNotNull(top.getItem(47))
+                chest.type shouldBe Material.CHEST
+                checkNotNull(chest.itemMeta.lore()).joinToString(" ") { serializer.serialize(it) } shouldContain "23"
+                player.closeInventory()
+                repeat(2) {
+                    journey.command(player, "builder returns") shouldBe true
+                    val reply = feedback()
+                    reply shouldContain "Нет места. Освободите слот"
+                    reply shouldContain "23"
+                    reply shouldContain "30 дней"
+                }
+                store.current(player.uniqueId)?.count shouldBe 23L
+                store.current(player.uniqueId)?.pending shouldBe null
+                journey.amount(player, Material.STONE) shouldBe 36 * 64
+                journey.amount(player, Material.SAND) shouldBe 0
+            }
+        }
+    }
+
+    test("payment 117 of 818 followed by immediate departure does not lose the single sand block") {
+        strictMockBukkit(open = { ArcBuilderJourney.open() }) { journey ->
+            val owner = journey.builder("SandOwner", GameMode.SURVIVAL)
+            val world = journey.world
+            world.loadChunk(0, 0)
+            owner.teleport(Location(world, 2.5, 65.0, 3.5))
+            val pos = BuilderBlockPos(world.uid, 2, 64, 2)
+            val ground = world.getBlockAt(pos.x, pos.y, pos.z)
+            ground.type = Material.SAND
+            val dirt = BuilderItemCodec.aggregate(listOf(ItemStack(Material.DIRT))).single()
+            val sand = BuilderItemCodec.aggregate(listOf(ItemStack(Material.SAND))).single()
+            val steps = List(818) { index ->
+                if (index == 116) BuilderConstructionStep(
+                    BuilderBlockChange(pos, ground.blockData.asString, Material.DIRT.createBlockData().asString), dirt, sand,
+                ) else BuilderConstructionStep(
+                    BuilderBlockChange(pos.copy(x = 10 + index % 20, y = 67 + index / 20), "minecraft:air", "minecraft:stone"),
+                    null, null,
+                )
+            }
+            val planned = protectionProject(owner.uniqueId, steps)
+            val root = java.nio.file.Files.createTempDirectory("builder-sand-117")
+            val store = BuilderConstructionProjectStore(root, 10_000)
+            val initial = store.commit(planned.copy(state = BuilderConstructionProjectState.PREPARED, bookDebited = false))
+            val now = initial.updatedAtMillis
+            val active = store.transition(initial, initial.activated(now + 1))
+            var current = store.transition(active, active.advancedNoExchangeBatch(116, now + 2))
+            val port = journey.constructionPort()
+            fun tick(time: Long) {
+                val next = BuilderConstructionProjectController.tick(current, now + time, port) ?: return
+                current = store.transition(current, next)
+            }
+            owner.inventory.setItem(0, ItemStack(Material.DIRT))
+            tick(3)
+            tick(4)
+            tick(5)
+            current.state shouldBe BuilderConstructionProjectState.OUTPUT_PENDING
+            current.cursor shouldBe 116
+            ground.type shouldBe Material.DIRT
+            tick(6)
+            owner.teleport(Location(world, 160.5, 65.0, 160.5))
+            repeat(3) { tick(7L + it) }
+            journey.amount(owner, Material.DIRT) shouldBe 0
+            journey.amount(owner, Material.SAND) shouldBe 0
+            (current.cursor >= 117) shouldBe true
+            val restarted = BuilderConstructionProjectStore(root, 10_000)
+            restarted.loadAll()
+            restarted.returns.current(owner.uniqueId)?.stock shouldBe listOf(sand)
+            restarted.returns.current(owner.uniqueId)?.through?.get(initial.projectId) shouldBe 116
+        }
+    }
+
     test("later startup drift cannot restore a recovery hold for an already acknowledged player") {
         strictMockBukkit(open = { ArcBuilderJourney.open(blocksPerTick = 1) }) { journey ->
             val worlds = listOf(journey.world, journey.paper.addSimpleWorld("recovery-second"))
@@ -320,7 +408,7 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
         }
     }
 
-    test("construction keeps its output receipt while unloaded and delivers once on the first loaded tick") {
+    test("refunds wait for the real world and a legacy receipt never inserts a missing or spent item") {
         strictMockBukkit(open = { ArcBuilderJourney.open() }) { journey ->
             val world = journey.world
             val player = journey.builder("OutputRetry", GameMode.SURVIVAL)
@@ -342,11 +430,12 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
             fun tick(record: BuilderConstructionProjectRecord, time: Long) =
                 BuilderConstructionProjectController.tickValidated(record, now + time, port)
 
-            val waiting = checkNotNull(tick(pending, 2))
+            BuilderConstructionProjectController.tickValidated(pending, now + 2, raw) shouldBe null
+            val waiting = pending.waitingForOutput(now + 2)
             waiting.state shouldBe BuilderConstructionProjectState.WAITING_OUTPUT_SPACE
-            tick(waiting, 3) shouldBe null
+            checkNotNull(tick(waiting, 3)).state shouldBe BuilderConstructionProjectState.RECOVERY_REQUIRED
             player.teleport(Location(world, 31970.5, 80.0, 32000.5))
-            val delivering = checkNotNull(tick(waiting, 4))
+            val delivering = waiting.deliveringOutput(checkNotNull(raw.prepareOutput(player.uniqueId, waiting, output)), now + 4)
             delivering.state shouldBe BuilderConstructionProjectState.DELIVERING_OUTPUT
             checkNotNull(delivering.pendingResourceMutation)
             lines.size shouldBe 0
@@ -361,12 +450,18 @@ class ArcBuilderMockBukkitJourneyTest : FunSpec({
 
             world.loadChunk(2000, 2000)
             world.getBlockAt(position.x, position.y, position.z).type = Material.AIR
-            checkNotNull(tick(delivering, 8)).state shouldBe BuilderConstructionProjectState.COMPLETED
+            checkNotNull(tick(delivering, 8)).state shouldBe BuilderConstructionProjectState.RECOVERY_REQUIRED
+            journey.amount(player, Material.DIRT) shouldBe 0
             lines.size shouldBe 2
             lines.last() shouldContain "outcome=recovered"
             lines.last() shouldContain "suppressed=2"
-            checkNotNull(tick(delivering, 9)).state shouldBe BuilderConstructionProjectState.COMPLETED
+            checkNotNull(tick(pending, 9)).state shouldBe BuilderConstructionProjectState.COMPLETED
+            player.inventory.addItem(ItemStack(Material.DIRT))
+            checkNotNull(tick(delivering, 10)).state shouldBe BuilderConstructionProjectState.COMPLETED
             journey.amount(player, Material.DIRT) shouldBe 1
+            player.inventory.remove(Material.DIRT)
+            checkNotNull(tick(delivering, 11)).state shouldBe BuilderConstructionProjectState.RECOVERY_REQUIRED
+            journey.amount(player, Material.DIRT) shouldBe 0
         }
     }
 
@@ -2791,6 +2886,9 @@ private class ArcBuilderJourney private constructor(
 
     fun constructionPort(): BuilderConstructionProjectPort = BuilderToolsRuntime::class.java
         .getDeclaredField("constructionPort").apply { isAccessible = true }.get(runtime) as BuilderConstructionProjectPort
+
+    fun constructionStore(): BuilderConstructionProjectStore = BuilderToolsRuntime::class.java
+        .getDeclaredField("constructionStore").apply { isAccessible = true }.get(runtime) as BuilderConstructionProjectStore
 
     fun awaitStableConstruction(description: String, condition: () -> Boolean) {
         // Read the journal only after the runtime has acknowledged its async writes.

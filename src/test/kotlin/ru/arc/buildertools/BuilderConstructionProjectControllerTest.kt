@@ -90,6 +90,8 @@ class BuilderConstructionProjectControllerTest : FunSpec({
         var outputSpace: Boolean = true,
         var outputFailure: Boolean = false,
         var applyFailureAfterMutation: Boolean = false,
+        var companionUnavailable: Boolean = false,
+        var previous: BuilderConstructionStep? = null,
         var inputReconcileResult: BuilderResourceMutationResult = BuilderResourceMutationResult.APPLIED,
         var lootApplied: Boolean = true,
     ) : BuilderConstructionProjectPort {
@@ -106,6 +108,11 @@ class BuilderConstructionProjectControllerTest : FunSpec({
         }
 
         override fun currentBlockData(position: BuilderBlockPos): String = blocks[position] ?: blockData
+
+        override fun previousPrimary(project: BuilderConstructionProjectRecord, step: BuilderConstructionStep) = previous
+
+        override fun observeLegacyDelivery(project: BuilderConstructionProjectRecord, mutation: BuilderResourceMutation) =
+            if (outputFailure) BuilderResourceMutationResult.CONFLICT else BuilderResourceMutationResult.APPLIED
 
         override fun isStepApplied(step: BuilderConstructionStep): Boolean =
             currentBlockData(step.change.position) == step.change.afterBlockData &&
@@ -159,6 +166,7 @@ class BuilderConstructionProjectControllerTest : FunSpec({
         }
 
         override fun apply(project: BuilderConstructionProjectRecord, step: BuilderConstructionStep): Int {
+            if (companionUnavailable) throw BuilderConstructionTemporarilyUnavailableException("chunk_unloaded")
             applied += 1
             blocks[step.change.position] = step.change.afterBlockData
             blockData = step.change.afterBlockData
@@ -301,13 +309,13 @@ class BuilderConstructionProjectControllerTest : FunSpec({
         port.applied shouldBe 0
     }
 
-    test("successful step durably marks delivery before storing replacement and completing") {
+    test("a verified legacy native receipt only advances the cursor without reinserting") {
         val port = FakePort()
 
         val pending = advanceToOutputPending(port)
         port.stored shouldBe 0
 
-        val delivering = BuilderConstructionProjectController.tick(pending, createdAt + 5, port)!!
+        val delivering = pending.deliveringOutput(mutation(dirt, insert = true), createdAt + 5)
         delivering.state shouldBe BuilderConstructionProjectState.DELIVERING_OUTPUT
         port.stored shouldBe 0
 
@@ -316,35 +324,85 @@ class BuilderConstructionProjectControllerTest : FunSpec({
         result?.state shouldBe BuilderConstructionProjectState.COMPLETED
         result?.cursor shouldBe 1
         port.removed shouldBe 1
-        port.stored shouldBe 1
+        port.stored shouldBe 0
         port.applied shouldBe 1
     }
 
-    test("full output storage persists the refund before advancing the cursor") {
+    test("a full bag does not stall new outputs but an ambiguous earlier wait needs review") {
         val port = FakePort(outputSpace = false)
         val pending = advanceToOutputPending(port)
-        val waiting = checkNotNull(BuilderConstructionProjectController.tick(pending, createdAt + 5, port))
+        val waiting = pending.waitingForOutput(createdAt + 5)
 
         waiting.state shouldBe BuilderConstructionProjectState.WAITING_OUTPUT_SPACE
         waiting.cursor shouldBe 0
         waiting.pendingOutput shouldBe dirt
         port.blockData shouldBe "minecraft:stone"
 
-        BuilderConstructionProjectController.tick(waiting, createdAt + 6, port) shouldBe null
-        port.outputSpace = true
-        val delivering = BuilderConstructionProjectController.tick(waiting, createdAt + 7, port)!!
-        val completed = BuilderConstructionProjectController.tick(delivering, createdAt + 8, port)
+        BuilderConstructionProjectController.tick(waiting, createdAt + 6, port)?.state shouldBe
+            BuilderConstructionProjectState.RECOVERY_REQUIRED
+        val completed = BuilderConstructionProjectController.tick(pending, createdAt + 6, port)
         completed?.state shouldBe BuilderConstructionProjectState.COMPLETED
         completed?.cursor shouldBe 1
         port.removed shouldBe 1
-        port.stored shouldBe 1
+        port.stored shouldBe 0
         port.applied shouldBe 1
+    }
+
+    test("a pending terrain replacement rolled back by server crash cannot generate a refund") {
+        val pending = advanceToOutputPending(FakePort())
+        val originalTerrain = FakePort(blockData = change.beforeBlockData)
+        val result = checkNotNull(BuilderConstructionProjectController.tick(pending, createdAt + 5, originalTerrain))
+        result.state shouldBe BuilderConstructionProjectState.RECOVERY_REQUIRED
+        result.cursor shouldBe 0
+        originalTerrain.stored shouldBe 0
+        originalTerrain.applied shouldBe 0
+    }
+
+    test("an unloaded companion retries the already paid primary, including in a pure batch") {
+        val port = FakePort(companionUnavailable = true)
+        val pending = checkNotNull(BuilderConstructionProjectController.tick(active(), createdAt + 2, port))
+        val paid = checkNotNull(BuilderConstructionProjectController.tick(pending, createdAt + 3, port))
+        repeat(3) { BuilderConstructionProjectController.tick(paid, createdAt + 4 + it, port) shouldBe null }
+        port.removed shouldBe 1
+        port.returned shouldBe 0
+        port.applied shouldBe 0
+        port.companionUnavailable = false
+        BuilderConstructionProjectController.tick(paid, createdAt + 7, port)?.state shouldBe
+            BuilderConstructionProjectState.OUTPUT_PENDING
+        port.removed shouldBe 1
+        port.applied shouldBe 1
+        val pure = pureProject(4)
+        val unloaded = FakePort(blockData = pure.steps[0].change.beforeBlockData, companionUnavailable = true)
+        BuilderConstructionProjectController.tick(pure, createdAt + 2, unloaded, 4) shouldBe null
+    }
+
+    test("a displaced companion needs its exact adjacent primary and both after images") {
+        val bottom = change.copy(beforeBlockData = "minecraft:air", afterBlockData = "minecraft:oak_door[half=lower]")
+        val top = change.copy(position = change.position.copy(y = 65), afterBlockData = "minecraft:oak_door[half=upper]")
+        val first = BuilderConstructionStep(bottom, stone, null)
+        val second = BuilderConstructionStep(top, null, dirt)
+        val record = active().copy(cursor = 1, plan = plan.copy(changes = listOf(bottom, top)),
+            steps = listOf(first, second)).validated()
+        val port = FakePort(blockData = top.afterBlockData)
+        BuilderConstructionProjectController.tick(record, createdAt + 2, port)?.state shouldBe
+            BuilderConstructionProjectState.RECOVERY_REQUIRED
+        port.previous = first
+        BuilderConstructionProjectController.tick(record, createdAt + 3, port)?.state shouldBe
+            BuilderConstructionProjectState.RECOVERY_REQUIRED
+        port.seed(bottom.position, bottom.afterBlockData)
+        val output = checkNotNull(BuilderConstructionProjectController.tick(record, createdAt + 4, port))
+        output.pendingOutput shouldBe dirt
+        output.state shouldBe BuilderConstructionProjectState.OUTPUT_PENDING
+        BuilderConstructionProjectController.tick(output, createdAt + 5, port)?.state shouldBe
+            BuilderConstructionProjectState.COMPLETED
+        port.removed shouldBe 0
+        port.applied shouldBe 0
     }
 
     test("failed or ambiguous output delivery never retries from the delivering state") {
         val port = FakePort()
         val pending = advanceToOutputPending(port)
-        val delivering = BuilderConstructionProjectController.tick(pending, createdAt + 5, port)!!
+        val delivering = pending.deliveringOutput(mutation(dirt, insert = true), createdAt + 5)
         port.outputFailure = true
 
         val recovery = BuilderConstructionProjectController.tick(delivering, createdAt + 6, port)
@@ -507,7 +565,7 @@ class BuilderConstructionProjectControllerTest : FunSpec({
     }
 
     test("durable activation waits for an unavailable player and reconciles the same book receipt once") {
-        val pending = active().copy(state = BuilderConstructionProjectState.PREPARED, updatedAtMillis = createdAt)
+        val pending = active().copy(state = BuilderConstructionProjectState.PREPARED, bookDebited = false, updatedAtMillis = createdAt)
             .activationPrepared(mutation(book, insert = false, requireNearProject = false))
         val port = FakePort(inputReconcileResult = BuilderResourceMutationResult.RETRY)
         BuilderConstructionProjectController.tickValidated(pending, createdAt + 1, port) shouldBe null
@@ -523,7 +581,7 @@ class BuilderConstructionProjectControllerTest : FunSpec({
     }
 
     test("inventory changed while initial commit was pending cancels without debit or world writes") {
-        val pending = active().copy(state = BuilderConstructionProjectState.PREPARED, updatedAtMillis = createdAt)
+        val pending = active().copy(state = BuilderConstructionProjectState.PREPARED, bookDebited = false, updatedAtMillis = createdAt)
             .activationPrepared(mutation(book, insert = false, requireNearProject = false))
         val port = FakePort(inputReconcileResult = BuilderResourceMutationResult.STALE)
         BuilderConstructionProjectController.tickValidated(pending, createdAt + 1, port)?.state shouldBe
@@ -533,7 +591,7 @@ class BuilderConstructionProjectControllerTest : FunSpec({
     }
 
     test("confirmed persistence rejection requires recovery only after a value mutation") {
-        val prepared = active().copy(state = BuilderConstructionProjectState.PREPARED, updatedAtMillis = createdAt).validated()
+        val prepared = active().copy(state = BuilderConstructionProjectState.PREPARED, bookDebited = false, updatedAtMillis = createdAt).validated()
         val preparedWithReceipt = prepared.activationPrepared(
             mutation(book, insert = false, requireNearProject = false),
         )
@@ -548,9 +606,7 @@ class BuilderConstructionProjectControllerTest : FunSpec({
         val outputPending = checkNotNull(
             BuilderConstructionProjectController.tick(worldPrepared, createdAt + 4, flowPort),
         )
-        val delivering = checkNotNull(
-            BuilderConstructionProjectController.tick(outputPending, createdAt + 5, flowPort),
-        )
+        val delivering = outputPending.deliveringOutput(mutation(dirt, insert = true), createdAt + 5)
         val advanced = BuilderConstructionProjectController.tick(delivering, createdAt + 6, flowPort)
 
         BuilderConstructionTransitionFailurePolicy.requiresRecovery(

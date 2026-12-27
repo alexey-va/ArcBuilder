@@ -87,6 +87,8 @@ class BuilderToolsReloadMockBukkitTest : FunSpec({
             }
             val first = snapshot()
             snapshot() shouldBe first
+            first shouldContain "world_waiting=0 return_boxes=0 return_staged=0 return_check="
+            first shouldContain "return_pending=0 return_blocked=0"
             for (field in listOf("version=${plugin.pluginMeta.version}", "enabled=true state=up", "selections=1",
                 "system_books=1", "drafts_ready=true", "sample_stage=none", "locks=0", "operations=0",
                 "coreprotect_removals=0", "coreprotect_placements=0", "coreprotect_failures=0")) first shouldContain field

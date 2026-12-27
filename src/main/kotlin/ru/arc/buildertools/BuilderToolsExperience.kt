@@ -44,6 +44,7 @@ internal enum class BuilderRootCommand(
     UNDO("undo"),
     STATUS("status", safeDuringOperation = true),
     PROJECTS("projects", safeDuringOperation = true),
+    RETURNS("returns"),
     ;
 
     companion object {

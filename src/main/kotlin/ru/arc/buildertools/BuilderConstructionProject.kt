@@ -81,6 +81,8 @@ internal data class BuilderConstructionProjectRecord(
     val completedAtMillis: Long? = null,
     val completionFinalizedAtMillis: Long? = null,
     val instantBuildRequestedBy: UUID? = null,
+    // Missing for earlier records. A timestamp alone cannot prove a book was spent.
+    val bookDebited: Boolean? = null,
 ) {
     val terminal: Boolean get() = state.terminal
 
@@ -137,6 +139,11 @@ internal data class BuilderConstructionProjectRecord(
 
     /** Checks changing state of a plan already validated by the construction store. */
     internal fun validatedProgress(): BuilderConstructionProjectRecord = apply {
+        require(bookDebited != true || state != BuilderConstructionProjectState.PREPARED)
+        require(bookDebited != false || cursor == 0 && state in setOf(
+            BuilderConstructionProjectState.PREPARED, BuilderConstructionProjectState.CANCELLED,
+            BuilderConstructionProjectState.RECOVERY_REQUIRED,
+        ))
         if (instantBuildRequestedBy != null) {
             require(state in setOf(BuilderConstructionProjectState.WORLD_PREPARED,
                 BuilderConstructionProjectState.COMPLETED, BuilderConstructionProjectState.RECOVERY_REQUIRED,
@@ -169,7 +176,9 @@ internal data class BuilderConstructionProjectRecord(
         require((state in OUTPUT_STATES) == (pendingOutput != null)) {
             "Builder construction project pending output does not match its state"
         }
-        pendingOutput?.validated()
+        pendingOutput?.let {
+            require(steps.getOrNull(cursor)?.output == it.validated()) { "Construction output differs from its step" }
+        }
         pendingResourceMutation?.validated(playerId)?.sources
             ?.flatMap(BuilderResourceInventoryMutation::containerBlocks)
             ?.forEach { position ->
@@ -234,6 +243,7 @@ internal data class BuilderConstructionProjectRecord(
     fun activated(nowMillis: Long): BuilderConstructionProjectRecord = transitionTo(
         copy(
             state = BuilderConstructionProjectState.ACTIVE,
+            bookDebited = true,
             pendingOutput = null,
             pendingResourceMutation = null,
             updatedAtMillis = nowMillis,
@@ -444,6 +454,10 @@ internal object BuilderConstructionProjectTransitionRules {
         require(after.updatedAtMillis >= before.updatedAtMillis) {
             "Builder construction project transition moved time backwards"
         }
+        require(after.bookDebited == before.bookDebited ||
+            before.state == BuilderConstructionProjectState.PREPARED &&
+            after.state == BuilderConstructionProjectState.ACTIVE && after.bookDebited == true
+        ) { "Construction book debit evidence cannot change outside activation" }
         if (before.state == BuilderConstructionProjectState.COMPLETED) {
             require(before.completionFinalizedAtMillis == null) {
                 "A finalized builder construction project cannot transition"
@@ -506,7 +520,8 @@ internal object BuilderConstructionProjectTransitionRules {
                     after.state == BuilderConstructionProjectState.RECOVERY_REQUIRED && sameCursor ||
                     after.state == BuilderConstructionProjectState.CANCELLED && sameCursor
             BuilderConstructionProjectState.OUTPUT_PENDING ->
-                after.state == BuilderConstructionProjectState.DELIVERING_OUTPUT && sameCursor ||
+                (after.state == BuilderConstructionProjectState.ACTIVE || after.state == BuilderConstructionProjectState.COMPLETED) && advancedOne ||
+                    after.state == BuilderConstructionProjectState.DELIVERING_OUTPUT && sameCursor ||
                     after.state == BuilderConstructionProjectState.WAITING_OUTPUT_SPACE && sameCursor ||
                     after.state == BuilderConstructionProjectState.RECOVERY_REQUIRED && sameCursor ||
                     after.state == BuilderConstructionProjectState.CANCELLED && sameCursor
@@ -554,6 +569,8 @@ internal class BuilderConstructionProjectStore(
     private val maxChanges: Int,
     gson: Gson = GsonBuilder().disableHtmlEscaping().create(),
 ) {
+    val returns = BuilderReturnStore(dataRoot)
+
     private val journal by lazy { DurableRecordJournal(
         root = dataRoot,
         relativeDirectory = Path.of("data", "builder-construction-projects"),
@@ -601,10 +618,18 @@ internal class BuilderConstructionProjectStore(
         val checkedTarget = target.validated(maxChanges)
         BuilderConstructionProjectTransitionRules.validate(checkedExpected, checkedTarget)
         val current = journal.loadOrNull(checkedExpected.projectId.toString())
-        if (current == checkedTarget) return checkedTarget
+        if (current == checkedTarget) return checkedTarget.also(returns::confirm)
         require(current == checkedExpected) { "Builder construction project's durable predecessor changed" }
-        return try {
-            journal.commit(checkedTarget.projectId.toString(), checkedTarget)
+        // A crash between the two forced writes cannot make an unconfirmed deposit
+        // spendable. On replay OUTPUT_PENDING will recheck the actual terrain first.
+        if (checkedExpected.state == BuilderConstructionProjectState.OUTPUT_PENDING &&
+            checkedTarget.cursor == checkedExpected.cursor + 1
+        ) {
+            returns.stage(checkedExpected, checkedTarget.updatedAtMillis)
+        }
+        val committed = try {
+            check(journal.commit(checkedTarget.projectId.toString(), checkedTarget) == checkedTarget)
+            checkedTarget
         } catch (commitFailure: Throwable) {
             val afterFailure = try {
                 journal.loadOrNull(checkedExpected.projectId.toString())
@@ -617,10 +642,32 @@ internal class BuilderConstructionProjectStore(
                 else -> throw BuilderConstructionProjectUnknownOutcomeException(commitFailure)
             }
         }
+        returns.confirm(committed)
+        return committed
     }
 
-    fun loadAll(): List<BuilderConstructionProjectRecord> =
-        journal.loadAll().map { it.value.validated(maxChanges) }
+    fun loadAll(): List<BuilderConstructionProjectRecord> {
+        returns.load()
+        return journal.loadAll().map { it.value.validated(maxChanges).also(returns::confirm) }
+    }
+
+    /**
+     * The final FIFO operation on orderly shutdown. Only the live service knows
+     * which native writes never started. A hard crash loses this proof and the
+     * recovered receipt is held instead of guessing from a changed inventory.
+     */
+    fun retireUnattempted(receipts: Map<UUID, UUID>, now: Long) {
+        for ((id, token) in receipts) {
+            val durable = loadOrNull(id) ?: continue
+            if (durable.pendingResourceMutation?.debitId != token) continue
+            val stamp = maxOf(now, durable.updatedAtMillis)
+            when (durable.state) {
+                BuilderConstructionProjectState.PREPARED -> transition(durable, durable.cancelled(stamp))
+                BuilderConstructionProjectState.INPUT_PREPARED -> transition(durable, durable.waitingForMaterials(stamp))
+                else -> Unit
+            }
+        }
+    }
 
     fun loadOrNull(projectId: UUID): BuilderConstructionProjectRecord? =
         journal.loadOrNull(projectId.toString())?.validated(maxChanges)
@@ -647,6 +694,9 @@ internal interface BuilderConstructionProjectPort {
     /** Ordinary retries may observe an unloaded chunk without treating it as a mismatched block. */
     fun isStepAppliedIfLoaded(step: BuilderConstructionStep): Boolean? = isStepApplied(step)
 
+    /** A primary and its immediately following companion are installed in one native operation. */
+    fun previousPrimary(project: BuilderConstructionProjectRecord, step: BuilderConstructionStep): BuilderConstructionStep? = null
+
     fun canModify(project: BuilderConstructionProjectRecord, step: BuilderConstructionStep): Boolean
 
     fun prepareInput(
@@ -665,6 +715,12 @@ internal interface BuilderConstructionProjectPort {
         project: BuilderConstructionProjectRecord,
         mutation: BuilderResourceMutation,
     ): BuilderResourceMutationResult
+
+    /** Legacy delivery may have happened even if the player now has an empty slot again. */
+    fun observeLegacyDelivery(
+        project: BuilderConstructionProjectRecord,
+        mutation: BuilderResourceMutation,
+    ): BuilderResourceMutationResult = BuilderResourceMutationResult.CONFLICT
 
     fun rollbackResource(
         project: BuilderConstructionProjectRecord,
@@ -791,9 +847,14 @@ internal object BuilderConstructionProjectController {
             } else {
                 applyWorldBatch(current, nowMillis, port, maxBlocksPerCycle)
             }
-            BuilderConstructionProjectState.OUTPUT_PENDING,
-            BuilderConstructionProjectState.WAITING_OUTPUT_SPACE,
-            -> prepareOutput(current, nowMillis, port)
+            BuilderConstructionProjectState.OUTPUT_PENDING -> when (worldMatchesAfter(current.steps[current.cursor], port)) {
+                true -> current.outputDelivered(nowMillis)
+                false -> current.recoveryRequired(nowMillis)
+                null -> null
+            }
+            // Pre-1.0.130 also used this state after a native receipt had drifted.
+            // No evidence distinguishes it from a container that was simply full.
+            BuilderConstructionProjectState.WAITING_OUTPUT_SPACE -> current.recoveryRequired(nowMillis)
             BuilderConstructionProjectState.DELIVERING_OUTPUT -> deliverOutput(current, nowMillis, port)
             BuilderConstructionProjectState.ACTIVE -> if (
                 maxBlocksPerCycle > 1 &&
@@ -890,30 +951,18 @@ internal object BuilderConstructionProjectController {
             true -> Unit
         }
         val mutation = record.pendingResourceMutation ?: return record.recoveryRequired(nowMillis)
-        return when (reconcileResource(record, mutation, port)) {
+        val result = try {
+            port.observeLegacyDelivery(record, mutation)
+        } catch (_: Exception) {
+            BuilderResourceMutationResult.CONFLICT
+        }
+        return when (result) {
             BuilderResourceMutationResult.APPLIED -> record.outputDelivered(nowMillis)
             BuilderResourceMutationResult.RETRY -> null
-            BuilderResourceMutationResult.STALE -> record.waitingForOutput(nowMillis)
+            // A legacy native receipt may already have been delivered, then consumed.
+            BuilderResourceMutationResult.STALE -> record.recoveryRequired(nowMillis)
             BuilderResourceMutationResult.CONFLICT -> record.recoveryRequired(nowMillis)
         }
-    }
-
-    private fun prepareOutput(
-        record: BuilderConstructionProjectRecord,
-        nowMillis: Long,
-        port: BuilderConstructionProjectPort,
-    ): BuilderConstructionProjectRecord? {
-        val output = checkNotNull(record.pendingOutput)
-        val mutation = try {
-            port.prepareOutput(record.playerId, record, output)
-        } catch (_: Throwable) {
-            null
-        } ?: return if (record.state == BuilderConstructionProjectState.OUTPUT_PENDING) {
-            record.waitingForOutput(nowMillis)
-        } else {
-            null
-        }
-        return record.deliveringOutput(mutation, nowMillis)
     }
 
     private fun prepareStep(
@@ -927,7 +976,20 @@ internal object BuilderConstructionProjectController {
             false -> return when (worldMatchesAfter(step, port)) {
                 null -> null
                 false -> record.recoveryRequired(nowMillis)
-                true -> appliedStep(record, step, nowMillis)
+                // Only a WORLD_PREPARED write owns a resource-bearing change.
+                // An unrelated matching block is not proof of a debit or a drop.
+                true -> {
+                    if (step.requiredMaterial != null) return record.recoveryRequired(nowMillis)
+                    if (step.output != null) {
+                        val primary = port.previousPrimary(record, step) ?: return record.recoveryRequired(nowMillis)
+                        when (worldMatchesAfter(primary, port)) {
+                            null -> return null
+                            false -> return record.recoveryRequired(nowMillis)
+                            true -> Unit
+                        }
+                    }
+                    appliedStep(record, step, nowMillis)
+                }
             }
             true -> Unit
         }
@@ -1004,6 +1066,11 @@ internal object BuilderConstructionProjectController {
         }
         try {
             port.apply(record, step)
+        } catch (failure: BuilderConstructionTemporarilyUnavailableException) {
+            // An unloaded companion is checked before writes. A successful rollback
+            // of a later protection change has the same safe, retryable preimage.
+            if (failure.suppressed.isEmpty() && worldMatchesBefore(step, port) == true) return null
+            return record.recoveryRequired(nowMillis)
         } catch (_: Throwable) {
             return when (worldMatchesAfter(step, port)) {
                 true -> appliedStep(record, step, nowMillis)
@@ -1104,6 +1171,10 @@ internal object BuilderConstructionProjectController {
             val changed = port.apply(record, step)
             require(changed > 0) { "Builder construction apply reported no changed blocks" }
             WorldOnlyStepResult.Applied(changed)
+        } catch (failure: BuilderConstructionTemporarilyUnavailableException) {
+            if (failure.suppressed.isEmpty() && worldMatchesBefore(step, port) == true) {
+                WorldOnlyStepResult.TemporarilyUnavailable
+            } else WorldOnlyStepResult.Invalid
         } catch (_: Throwable) {
             when (worldMatchesAfter(step, port)) {
                 true -> WorldOnlyStepResult.Applied(

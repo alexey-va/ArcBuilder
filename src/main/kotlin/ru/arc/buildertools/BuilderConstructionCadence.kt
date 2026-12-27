@@ -3,12 +3,23 @@ package ru.arc.buildertools
 import java.util.UUID
 
 /** Retain the full cooldown history, but walk only unfinished IDs on each heartbeat. */
-internal class BuilderConstructionProjectIndex {
+internal class BuilderConstructionProjectIndex(
+    private val worldAvailable: (UUID) -> Boolean = { true },
+) {
     private val records = linkedMapOf<UUID, BuilderConstructionProjectRecord>()
     private val unfinished = linkedSetOf<UUID>()
     val history: Map<UUID, BuilderConstructionProjectRecord> get() = records
-    val unfinishedCount: Int get() = unfinished.size
-    fun firstUnfinished() = unfinished.firstOrNull()?.let(records::getValue)
+    val unfinishedCount: Int get() = unfinished.count { available(records.getValue(it)) }
+    val unavailableCount: Int get() = unfinished.size - unfinishedCount
+    fun firstUnfinished() = unfinished.asSequence().map(records::getValue).firstOrNull(::available)
+
+    fun available(record: BuilderConstructionProjectRecord): Boolean =
+        worldAvailable(record.plan.changes.first().position.worldId)
+
+    fun hasCurrent(owner: UUID): Boolean = unfinished.any { id ->
+        val record = records.getValue(id)
+        record.playerId == owner && available(record)
+    }
 
     fun install(record: BuilderConstructionProjectRecord) {
         records[record.projectId] = record
@@ -17,7 +28,9 @@ internal class BuilderConstructionProjectIndex {
 
     // Take the same ordered snapshot before callbacks can install further durable transitions.
     fun candidates(eligible: (BuilderConstructionProjectRecord) -> Boolean): List<BuilderConstructionProjectRecord> =
-        if (unfinished.isEmpty()) emptyList() else unfinished.mapNotNull { records.getValue(it).takeIf(eligible) }
+        if (unfinished.isEmpty()) emptyList() else unfinished.mapNotNull {
+            records.getValue(it).takeIf { record -> available(record) && eligible(record) }
+        }
 }
 
 /**

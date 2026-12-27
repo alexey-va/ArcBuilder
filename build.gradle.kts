@@ -9,7 +9,7 @@ plugins {
 }
 
 group = "ru.ruscrafting"
-version = "1.0.129"
+version = "1.0.130"
 description = "Survival-friendly builder tools for RusCrafting"
 
 val integrationTestSourceSet = sourceSets.create("integrationTest") {
@@ -21,6 +21,7 @@ kotlin.target.compilations.getByName("integrationTest")
     .associateWith(kotlin.target.compilations.getByName("main"))
 
 repositories {
+    maven("https://repo.william278.net/releases/") { content { includeGroup("net.william278.husksync") } }
     maven("https://repo.groupez.dev/releases")
     mavenCentral()
     maven("https://repo.rus-crafting.ru/grocermc/")
@@ -34,6 +35,19 @@ repositories {
 java { toolchain { languageVersion.set(JavaLanguageVersion.of(25)) } }
 kotlin { jvmToolchain(25) }
 
+// ARC is a fat plugin and embeds a different revision of arc-core. The only
+// plugin class on the compiler path is the public telemetry module accessor.
+val arcTelemetryProvider by configurations.creating {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+val arcTelemetryAccessor by tasks.registering(Sync::class) {
+    from(arcTelemetryProvider.map { zipTree(it) }) {
+        include("ru/arc/metrics/telemetry/PlayerTelemetryModule.class")
+    }
+    into(layout.buildDirectory.dir("compileOnly/arc-telemetry-accessor"))
+}
+
 dependencies {
     implementation(kotlin("stdlib"))
     implementation("ru.ruscrafting.arc:arc-core:2.7.112")
@@ -43,6 +57,7 @@ dependencies {
     implementation("ru.ruscrafting.arc:arc-core-paper-menu:2.7.112")
     implementation("org.snakeyaml:snakeyaml-engine:3.0.1")
     implementation("ru.ruscrafting.arc:arc-core-sql:2.7.112")
+    implementation("ru.ruscrafting.arc:arc-core-redis:2.7.112") { isTransitive = false }
     compileOnly("ru.ruscrafting.arc:arc-core-paper-api:2.7.112")
     compileOnly("ru.ruscrafting.arc:arc-onboarding-api:0.1.6")
     compileOnly("ru.ruscrafting.arc:arc-staff-spells-api:0.1.3")
@@ -51,6 +66,11 @@ dependencies {
     implementation("de.tr7zw:item-nbt-api:2.16.1")
 
     compileOnly("io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT")
+    // HuskSync's published Bukkit artifact also contains an older copy of Adventure.
+    // Paper owns this API both in production and under MockBukkit.
+    compileOnly("net.kyori:adventure-api:4.26.1")
+    compileOnly("net.kyori:adventure-nbt:4.26.1")
+    compileOnly("net.william278.husksync:husksync-bukkit:4.1.0+26.3") { isTransitive = false }
     compileOnly("com.github.retrooper:packetevents-spigot:2.12.1")
     compileOnly("com.sk89q.worldedit:worldedit-bukkit:7.3.18")
     compileOnly("com.github.angeschossen:LandsAPI:6.26.18")
@@ -62,6 +82,9 @@ dependencies {
     compileOnly("ru.ruscrafting.thirdparty:economyshopgui-premium:6.3.0")
     compileOnly("ru.ruscrafting.thirdparty:rediseconomy:4.5.12")
     compileOnly(files("libs/zauctionhouse-api-4.0.1.2.jar"))
+    arcTelemetryProvider("ru.ruscrafting:ARC:1.4.572")
+    compileOnly(files(arcTelemetryAccessor))
+    compileOnly("ru.ruscrafting.arc:arc-core-telemetry:2.7.112") { isTransitive = false }
 
     testImplementation("io.kotest:kotest-runner-junit5:6.0.7")
     testImplementation("io.kotest:kotest-assertions-core:6.0.7")
@@ -73,6 +96,12 @@ dependencies {
     testImplementation("org.mockito.kotlin:mockito-kotlin:5.4.0")
     testImplementation("org.junit.jupiter:junit-jupiter-api:6.0.3")
     testImplementation("ru.ruscrafting.arc:arc-core-paper-testing:2.7.112")
+    testImplementation("ru.ruscrafting.arc:arc-core-telemetry:2.7.112") { isTransitive = false }
+    testImplementation("net.kyori:adventure-api:4.26.1")
+    testImplementation("net.kyori:adventure-nbt:4.26.1")
+    testImplementation("net.william278.husksync:husksync-bukkit:4.1.0+26.3") { isTransitive = false }
+    // HuskSync loads this listener API through Paper's library loader at runtime.
+    testRuntimeOnly("io.lettuce:lettuce-core:6.6.0.RELEASE") { isTransitive = false }
     testImplementation("ru.ruscrafting.arc:arc-core-paper-api:2.7.112")
     testImplementation("ru.ruscrafting.arc:arc-onboarding-api:0.1.6")
     testImplementation("ru.ruscrafting.arc:arc-staff-spells-api:0.1.3")
@@ -87,6 +116,7 @@ dependencies {
 
     "integrationTestImplementation"(sourceSets.test.get().output)
     "integrationTestImplementation"("ru.ruscrafting.arc:arc-core-integration-testing:2.7.112")
+    "integrationTestImplementation"("ru.ruscrafting.arc:arc-core-redis:2.7.112")
     configurations["integrationTestImplementation"].extendsFrom(configurations["testImplementation"])
     configurations["integrationTestRuntimeOnly"].extendsFrom(configurations["testRuntimeOnly"])
 }

@@ -3,7 +3,6 @@ package ru.arc.buildertools
 import dev.lone.itemsadder.api.CustomStack
 import net.kyori.adventure.text.Component
 import org.bukkit.Bukkit
-import org.bukkit.Material
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
 import org.bukkit.event.HandlerList
@@ -37,6 +36,8 @@ internal class BuilderConstructionProjectsMenuManager(
     private val projects: (UUID) -> List<BuilderConstructionProjectRecord>,
     private val onTeleport: (Player, BuilderConstructionProjectRecord) -> Unit,
     private val onInspect: (Player, BuilderConstructionProjectRecord) -> Unit,
+    private val returnCount: (UUID) -> Long = { 0L },
+    private val claimReturns: (Player) -> Unit = {},
 ) : Listener, AutoCloseable {
     private val configuration = loadConfiguration()
     private val menus = PaperMenuRuntime(plugin, BukkitTaskScheduler(plugin), configuration)
@@ -99,6 +100,19 @@ internal class BuilderConstructionProjectsMenuManager(
                     messages.render("construction.projects.menu.previous.name", locale),
                     messages.renderLines("construction.projects.menu.previous.lore", locale),
                 ) { it.session.previousPage() },
+                RETURNS to entry(
+                    "returns",
+                    messages.render("construction.projects.menu.returns.name", locale),
+                    messages.renderLines(
+                        "construction.projects.menu.returns.lore",
+                        locale,
+                        mapOf("count" to messages.literal(returnCount(player.uniqueId))),
+                    ),
+                    acceptedClicks = setOf(ClickType.LEFT),
+                ) { click ->
+                    claimReturns(click.player)
+                    click.session.requestRefresh()
+                },
                 CLOSE to entry(
                     "close",
                     messages.render("construction.projects.menu.close.name", locale),
@@ -146,8 +160,13 @@ internal class BuilderConstructionProjectsMenuManager(
         return entry(
             "project",
             messages.render("construction.projects.menu.card.name", locale, values),
-            messages.renderLines("construction.projects.menu.card.lore", locale, values),
-            acceptedClicks = setOf(ClickType.LEFT, ClickType.RIGHT),
+            if (world == null) {
+                messages.renderLines("construction.projects.menu.card.unavailable-lore", locale, values)
+            } else {
+                messages.renderLines("construction.projects.menu.card.lore", locale, values) +
+                    messages.render("construction.projects.menu.card.inspect", locale)
+            },
+            enabled = world != null,
         ) { click ->
             val current = projects(player.uniqueId).firstOrNull {
                 it.projectId == project.projectId && it.playerId == player.uniqueId && !it.terminal
@@ -155,7 +174,9 @@ internal class BuilderConstructionProjectsMenuManager(
                 click.session.requestRefresh()
                 return@entry
             }
-            if (click.event.isRightClick) {
+            if (Bukkit.getWorld(BuilderConstructionTeleport.worldId(current)) == null) {
+                click.session.requestRefresh()
+            } else if (click.event.isRightClick) {
                 onInspect(player, current)
             } else {
                 player.closeInventory()
@@ -226,11 +247,12 @@ internal class BuilderConstructionProjectsMenuManager(
     private companion object {
         val MENU_ID = MenuId.of("construction-projects")
         val PREVIOUS = MenuElementId.of("previous")
+        val RETURNS = MenuElementId.of("returns")
         val CLOSE = MenuElementId.of("close")
         val NEXT = MenuElementId.of("next")
         val PROJECTS = MenuRegionId.of("projects")
         val CONTRACT = MenuContract(
-            requiredElements = setOf(PREVIOUS, CLOSE, NEXT),
+            requiredElements = setOf(PREVIOUS, RETURNS, CLOSE, NEXT),
             requiredRegions = setOf(PROJECTS),
         )
     }

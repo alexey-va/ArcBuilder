@@ -59,6 +59,97 @@ class BuilderConstructionProjectStoreTest : FunSpec({
         ),
     ).validated(playerId)
 
+    fun withReturn(store: BuilderConstructionProjectStore): BuilderConstructionProjectRecord {
+        val terrain = change.copy(beforeBlockData = "minecraft:sand")
+        val output = BuilderItemAmount("CCCC", "minecraft:sand", 1)
+        val initial = store.commit(prepared().copy(
+            plan = plan.copy(changes = listOf(terrain), rewards = listOf(output)),
+            steps = listOf(step.copy(change = terrain, output = output)),
+        ))
+        val active = store.transition(initial, initial.activated(createdAt + 1))
+        val prepared = store.transition(active, active.worldPrepared(createdAt + 2))
+        return store.transition(prepared, prepared.outputPending(output, createdAt + 3))
+    }
+
+    test("a displaced block survives a restart and an idempotent terminal commit without any loaded player") {
+        val root = Files.createTempDirectory("builder-returns-terminal")
+        val store = BuilderConstructionProjectStore(root, 10_000)
+        val pending = withReturn(store)
+        store.returns.current(playerId) shouldBe null
+        val completed = pending.outputDelivered(createdAt + 4)
+        store.transition(pending, completed)
+        val restarted = BuilderConstructionProjectStore(root, 10_000)
+        restarted.loadAll()
+        restarted.returns.current(playerId)?.stock shouldBe listOf(pending.pendingOutput)
+        restarted.transition(pending, completed) shouldBe completed
+        restarted.returns.current(playerId)?.stock shouldBe listOf(pending.pendingOutput)
+        restarted.loadOrNull(projectId)?.cursor shouldBe 1
+    }
+
+    test("crash before cursor advance with rolled-back terrain keeps a staged deposit out of circulation") {
+        val root = Files.createTempDirectory("builder-returns-before-cursor")
+        val store = BuilderConstructionProjectStore(root, 10_000)
+        val pending = withReturn(store)
+        store.returns.stage(pending, createdAt + 5)
+        val claim = BuilderReturnClaim(UUID.randomUUID(), listOf(checkNotNull(pending.pendingOutput)))
+        val restarted = BuilderConstructionProjectStore(root, 10_000)
+        val disk = restarted.loadAll().single()
+        restarted.returns.current(playerId)?.count shouldBe 0L
+        restarted.returns.current(playerId)?.staged?.get(projectId)?.item shouldBe pending.pendingOutput
+        shouldThrow<IllegalArgumentException> { restarted.returns.update(playerId) { it.reserve(claim) } }
+        restarted.transition(disk, disk.recoveryRequired(createdAt + 6))
+        restarted.returns.expirable(createdAt + BuilderReturnBox.RETENTION_MILLIS + 100, 10, null) shouldBe emptyList()
+        restarted.returns.current(playerId)?.stock shouldBe emptyList()
+    }
+
+    test("a verified replay of a staged deposit can be withdrawn once and stays settled through restart") {
+        val root = Files.createTempDirectory("builder-returns-replay")
+        val store = BuilderConstructionProjectStore(root, 10_000)
+        val pending = withReturn(store)
+        store.returns.stage(pending, createdAt + 5)
+        val restarted = BuilderConstructionProjectStore(root, 10_000)
+        val disk = restarted.loadAll().single()
+        restarted.transition(disk, disk.outputDelivered(createdAt + 6)).cursor shouldBe 1
+        val claim = BuilderReturnClaim(UUID.randomUUID(), listOf(checkNotNull(pending.pendingOutput)))
+        restarted.returns.current(playerId)?.count shouldBe 1L
+        restarted.returns.update(playerId) { it.reserve(claim) }
+        restarted.returns.update(playerId) { it.settle(claim.token, delivered = true) }
+        restarted.transition(disk, disk.outputDelivered(createdAt + 6))
+        restarted.returns.current(playerId)?.count shouldBe 0L
+        restarted.returns.current(playerId)?.through?.get(projectId) shouldBe 0
+        val final = BuilderConstructionProjectStore(root, 10_000)
+        final.loadAll()
+        final.returns.current(playerId)?.count shouldBe 0L
+        final.returns.current(playerId)?.staged shouldBe emptyMap()
+        final.returns.current(playerId)?.through?.get(projectId) shouldBe 0
+    }
+
+    test("only the original service can retire exact untouched debits on shutdown") {
+        val root = Files.createTempDirectory("builder-stopped-before-book")
+        val store = BuilderConstructionProjectStore(root, 10_000)
+        val token = UUID.randomUUID()
+        val initial = store.commit(prepared().copy(bookDebited = false)
+            .activationPrepared(bookDebitReceipt().copy(debitId = token)))
+        store.retireUnattempted(mapOf(projectId to UUID.randomUUID()), createdAt + 1)
+        store.loadOrNull(projectId) shouldBe initial
+        store.retireUnattempted(mapOf(projectId to token), createdAt + 2)
+        val result = checkNotNull(BuilderConstructionProjectStore(root, 10_000).loadOrNull(projectId))
+        result.state shouldBe BuilderConstructionProjectState.CANCELLED
+        result.bookDebited shouldBe false
+        result.pendingResourceMutation shouldBe null
+    }
+
+    test("a stale fabricated pending step cannot seed a personal chest") {
+        val root = Files.createTempDirectory("builder-returns-no-predecessor")
+        val store = BuilderConstructionProjectStore(root, 10_000)
+        val pending = withReturn(store)
+        val stale = pending.copy(updatedAtMillis = createdAt + 9)
+        shouldThrow<IllegalArgumentException> { store.transition(stale, stale.outputDelivered(createdAt + 10)) }
+        shouldThrow<IllegalArgumentException> { pending.copy(pendingOutput = stone).validated() }
+        store.returns.current(playerId) shouldBe null
+        store.loadOrNull(projectId) shouldBe pending
+    }
+
     test("store durably resumes a waiting project after restart") {
         val root = Files.createTempDirectory("arc-builder-construction-project-")
         val first = BuilderConstructionProjectStore(root, maxChanges = 10_000)

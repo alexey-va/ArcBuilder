@@ -44,6 +44,29 @@ class BuilderConstructionPlayerLeasesTest : FunSpec({
         }
     }
 
+    test("a receipt in an unavailable world never holds the player's next project hostage") {
+        val locks = mockk<BuilderOperationLocks>(relaxed = true)
+        val first = UUID.randomUUID()
+        val next = UUID.randomUUID()
+        val player = UUID.randomUUID()
+        val position = BuilderBlockPos(UUID.randomUUID(), 2, 70, 5)
+        val receipt = BuilderResourceMutation(
+            BuilderItemAmount("AAAA", "minecraft:sand", 1), false,
+            listOf(BuilderResourceInventoryMutation(
+                kind = BuilderResourceSourceKind.CONTAINER, containerBlocks = listOf(position),
+                requireNearProject = false, before = listOf("AAAA"), after = listOf(null),
+            )),
+        )
+        every { locks.tryResourceLock(first, setOf(position)) } returns true
+        BuilderConstructionPlayerLeases(locks).use { leases ->
+            leases.acquire(first, player, receipt) shouldBe true
+            leases.retainSources(first, receipt) shouldBe true
+            leases.acquire(next, player) shouldBe true
+            verify(exactly = 0) { locks.unlockResources(first) }
+        }
+        verify(exactly = 1) { locks.unlockResources(first) }
+    }
+
     test("ordinary operation rejection does not retain a construction lease") {
         val locks = mockk<BuilderOperationLocks>(relaxed = true)
         val projectId = UUID.randomUUID()
