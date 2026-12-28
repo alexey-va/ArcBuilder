@@ -9,7 +9,7 @@ plugins {
 }
 
 group = "ru.ruscrafting"
-version = "1.0.130"
+version = "1.0.131"
 description = "Survival-friendly builder tools for RusCrafting"
 
 val integrationTestSourceSet = sourceSets.create("integrationTest") {
@@ -74,7 +74,6 @@ dependencies {
     compileOnly("com.github.retrooper:packetevents-spigot:2.12.1")
     compileOnly("com.sk89q.worldedit:worldedit-bukkit:7.3.18")
     compileOnly("com.github.angeschossen:LandsAPI:6.26.18")
-    compileOnly("com.github.Slimefun:Slimefun4:4.10")
     compileOnly("com.github.LoneDev6:api-itemsadder:3.6.1")
     compileOnly("com.github.MilkBowl:VaultAPI:1.7") {
         exclude(group = "org.bukkit", module = "bukkit")
@@ -106,7 +105,6 @@ dependencies {
     testImplementation("ru.ruscrafting.arc:arc-onboarding-api:0.1.6")
     testImplementation("ru.ruscrafting.arc:arc-staff-spells-api:0.1.3")
     testImplementation("com.sk89q.worldedit:worldedit-bukkit:7.4.6")
-    testImplementation("com.github.Slimefun:Slimefun4:4.10")
     testImplementation("ru.ruscrafting.thirdparty:rediseconomy:4.5.12")
     testImplementation("com.github.MilkBowl:VaultAPI:1.7") {
         exclude(group = "org.bukkit", module = "bukkit")

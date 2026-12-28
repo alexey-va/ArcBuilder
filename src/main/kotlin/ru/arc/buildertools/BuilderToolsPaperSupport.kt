@@ -30,7 +30,6 @@ import org.bukkit.inventory.meta.Damageable
 import org.bukkit.plugin.Plugin
 import org.bukkit.persistence.PersistentDataType
 import ru.arc.ARC
-import ru.arc.hooks.HookRegistry
 import ru.arc.paper.playerstate.NativePaperItemStackBinaryCodec
 import ru.arc.paper.playerstate.PaperPlayerStateCodec
 import ru.arc.paper.playerstate.PaperPlayerStateEnvelope
@@ -554,9 +553,6 @@ internal class BuilderBlockSafety(
         if (CustomBlockData.hasCustomBlockData(block, plugin)) return true
         Bukkit.getPluginManager().getPlugin("ARC")?.let { arc ->
             if (CustomBlockData(block, arc).has(ARC_TRAVEL_ANCHOR_KEY, PersistentDataType.BYTE)) return true
-        }
-        HookRegistry.sfHook?.let { hook ->
-            if (hook.isSlimefunBlock(block)) return true
         }
         if (Bukkit.getPluginManager().isPluginEnabled("ItemsAdder")) {
             if (CustomBlock.byAlreadyPlaced(block) != null) return true

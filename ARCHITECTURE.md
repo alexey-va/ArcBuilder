@@ -331,7 +331,7 @@ snapshot of all possible vanilla cascades.
 ## Safety and integrations
 
 `BuilderBlockSafety` rejects unsafe technical state, tile entities, custom
-Slimefun/ItemsAdder blocks, extended pistons, occupied beds, waterlogged
+ItemsAdder blocks, extended pistons, occupied beds, waterlogged
 state, materials without a canonical construction item, every current
 `*_ORE` material, and ancient debris. Treating reward-bearing ores as unsafe
 also excludes them from clipboard capture and makes both ordinary-plan and
@@ -363,8 +363,8 @@ remains possible during an audit outage. Debug counters distinguish accepted
 removals and placements from failures. CoreProtect owns asynchronous persistence,
 so acceptance alone cannot guarantee a durable database row.
 
-Optional integrations are discovered in `ru.arc.hooks`: Lands, Slimefun,
-ItemsAdder, EconomyShopGUI, RedisEconomy/Vault, and zAuctionHouse. Feature code
+Lands, ItemsAdder, EconomyShopGUI, RedisEconomy/Vault and zAuctionHouse are
+discovered in `ru.arc.hooks`. Feature code
 must go through these boundaries rather than linking optional plugins directly
 from domain values.
 

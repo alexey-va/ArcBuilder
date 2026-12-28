@@ -81,7 +81,7 @@ and one unfinished project's stage, progress and blocker. Neither command starts
   then applies the checked plan. `/builder paste left|right` rotates around the
   same origin, including after it has been fixed.
 - Fill, paste, deconstruction, crowns, and books silently skip containers,
-  technical blocks, custom Slimefun/ItemsAdder blocks, and other unsafe state.
+  technical blocks, custom ItemsAdder blocks, and other unsafe state.
   Reward-bearing ore blocks (every `*_ORE` block plus ancient debris) are also
   skipped so builder operations cannot bypass placed-block reward tracking.
   Ordinary stone, sand, and concrete powder are supported.
