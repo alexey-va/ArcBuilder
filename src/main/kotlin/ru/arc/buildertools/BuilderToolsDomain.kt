@@ -11,6 +11,8 @@ import kotlin.math.max
 import kotlin.math.min
 
 enum class BuilderPlanKind {
+    ROTATE,
+    BUILDWAND,
     FILL,
     REPLACE,
     FENCE_DISCONNECT,
@@ -168,6 +170,8 @@ data class BuilderPlan(
     val moveDeconstruction: BuilderMoveDeconstruction? = null,
     // Keep the fill bounds with its inverse even when the player changes selection or reconnects.
     val fillSelection: BuilderSelection? = null,
+    // Source of the first layer cell. Other supports use the same one-block offset.
+    val layerOrigin: BuilderBlockPos? = null,
 ) {
     fun validated(maxChanges: Int = ABSOLUTE_MAX_CHANGES): BuilderPlan = apply {
         require(changes.size in 1..maxChanges.coerceAtMost(ABSOLUTE_MAX_CHANGES)) {
@@ -175,6 +179,20 @@ data class BuilderPlan(
         }
         require(changes.map { it.position }.toSet().size == changes.size) {
             "Builder-tools plan contains duplicate block positions"
+        }
+        require((kind == BuilderPlanKind.BUILDWAND) == (layerOrigin != null)) { "Invalid wand layer origin" }
+        if (layerOrigin != null) {
+            val first = changes.first().position
+            val origin = layerOrigin.validated()
+            require(changes.size <= 9 && origin.worldId == first.worldId &&
+                abs(first.x - origin.x) + abs(first.y - origin.y) + abs(first.z - origin.z) == 1 &&
+                changes.all { it.position.worldId == first.worldId && it.beforeBlockData in AIR_BLOCK_DATA &&
+                    it.afterBlockData == changes.first().afterBlockData } && rewards.isEmpty())
+        }
+        if (kind == BuilderPlanKind.ROTATE) {
+            val change = changes.single()
+            require(change.beforeBlockData.substringBefore('[') == change.afterBlockData.substringBefore('[') &&
+                costs.isEmpty() && rewards.isEmpty())
         }
         fillSelection?.let { selection ->
             require(kind == BuilderPlanKind.FILL || kind == BuilderPlanKind.UNDO) {

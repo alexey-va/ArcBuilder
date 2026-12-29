@@ -27,6 +27,8 @@ internal enum class BuilderRootCommand(
 ) {
     HELP("help"),
     WAND("wand"),
+    ROTATE("rotate"),
+    BUILDWAND("buildwand"),
     CLEAR("clear"),
     FILL("fill"),
     REPLACE("replace"),

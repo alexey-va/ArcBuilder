@@ -36,6 +36,8 @@ and `reload` even while tools are disabled, and delegates gameplay to one
 | Command | Planner or owner | Plan kind | Permission |
 | --- | --- | --- | --- |
 | `wand`, `clear` | `BuilderSelectionController` plus the runtime | none | any builder permission |
+| `rotate` | `BuilderHandTools` and `BuilderBlockRotation` | `ROTATE` | `arcbuild.rotate` |
+| `buildwand` | `BuilderHandTools` and `BuilderLayerShape` | `BUILDWAND` | `arcbuild.buildwand` |
 | `fill` | `BuilderFillController` | `FILL` | `arcbuild.fill` |
 | `replace <old> <new> [confirm]` | `BuilderReplaceController` | `REPLACE` | `arcbuild.replace` |
 | `disconnect [confirm]` | `BuilderFenceConnectionController` | `FENCE_DISCONNECT` | `arcbuild.disconnect` |
@@ -95,6 +97,25 @@ The runtime shifts selection corners only after that MOVE reaches COMMITTED and
 only while the original selection is still current; preview, cancellation and
 rollback preserve the corners. This follow state is transient; journal recovery
 continues to use the ordinary durable block preimages.
+
+## Hand tools
+
+The selector, wrench and layer wand have distinct persistent item keys. Only
+a blaze rod with the previous BuildersWand string ID `1` is accepted as a
+legacy layer wand. Both direct tools require the live main hand and feature
+permission and leave pending selection or book plans alone.
+
+The wand explores side neighbours in the plane of the clicked face, preferring
+nearby cells. A rejected cell cannot connect two regions. The compact private
+display frame holds a merged grid, gold depth guides and material samples.
+Only an admitted frame which still matches the click can become a plan.
+A direct click confirms at most nine cells. The runtime validates each exact
+preimage before locking, then uses the normal durable operation, including
+inventory checks, history, rollback and physics. The persisted layer origin
+allows a last support check at each write. Wrench operations never exchange
+inventory, grant damage immunity or restore inventory on crash recovery.
+Shift-left-click is restricted to undoing a layer and uses the same inverse
+as the normal undo command.
 
 ## Personal placement assistant
 

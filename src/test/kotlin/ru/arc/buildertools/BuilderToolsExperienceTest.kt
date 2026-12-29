@@ -15,6 +15,8 @@ class BuilderToolsExperienceTest : FunSpec({
         BuilderRootCommand.suggestions() shouldBe listOf(
             "help",
             "wand",
+            "rotate",
+            "buildwand",
             "clear",
             "fill",
             "replace",

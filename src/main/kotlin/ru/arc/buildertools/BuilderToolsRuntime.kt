@@ -258,7 +258,7 @@ internal class BuilderToolsRuntime(
     private var storageSealed = false
     private val debugLine = StructuredDebugLine("ARC_BUILDER_TOOLS", maxFields = 48)
     private val actionDiagnostics = BuilderActionDiagnostics()
-    private val wandKey = org.bukkit.NamespacedKey(plugin, "builder_selector")
+    private val handTools = BuilderHandTools(planningHost, safety, this.displayRenderer, config.maximumRange, config.maxChanges)
     private val selections = BuilderSelectionController(
         previewRadius = config.previewRadius,
         previewSpacing = config.previewSpacing,
@@ -1252,7 +1252,10 @@ internal class BuilderToolsRuntime(
             if (!diagnostic.outcomeRecorded) diagnostic.outcome("accepted", "handler_returned")
         } catch (failure: BuilderUserFailure) {
             diagnostic.failed(failure)
-            send(player, failure.path, failure.values)
+            if (failure.path.startsWith("buildwand.") && failure.path != "buildwand.material-required" ||
+                failure.path == "rotate.unsupported") {
+                player.sendActionBar(messages.render(failure.path, locale(player), failure.values))
+            } else send(player, failure.path, failure.values)
         } catch (failure: IllegalArgumentException) {
             diagnostic.failed(failure)
             send(player, "errors.plan-failed")
@@ -1526,6 +1529,7 @@ internal class BuilderToolsRuntime(
     }
 
     private fun dismissSelectionControls(playerId: UUID) {
+        handTools.clear(playerId)
         moveDirectionPicks.remove(playerId)
         pastePreview.clear(playerId)
         clearSelectionTarget(playerId)
@@ -1656,10 +1660,16 @@ internal class BuilderToolsRuntime(
                 }
                 refreshWorldEditSelection(player)
                 refreshSelectionTarget(player)
+                if (BuilderHandTool.direct(player.inventory.itemInMainHand) == BuilderHandTool.BUILDWAND &&
+                    canUseHandTool(player) && BuilderPermissionPolicy.canUse(BuilderFeature.BUILDWAND, player::hasPermission)
+                ) {
+                    if ((Bukkit.getCurrentTick() + player.entityId) % 2 == 0) handTools.refresh(player)
+                } else handTools.clear(player.uniqueId)
                 selectionTargetFailures.remove(player.uniqueId)
             } catch (failure: Exception) {
                 if (worldEditSelectionPoints.remove(player.uniqueId) != null) renderSelection(player)
                 clearSelectionTarget(player.uniqueId)
+                handTools.clear(player.uniqueId)
                 if (selectionTargetFailures.add(player.uniqueId)) {
                     error("Builder selector target failed for ${player.name}", failure)
                 }
@@ -1834,7 +1844,9 @@ internal class BuilderToolsRuntime(
         ensureAvailable(player)
         when (root) {
             BuilderRootCommand.HELP -> messages.renderLines("help", locale(player)).forEach { sendPlayerMessage(player, it) }
-            BuilderRootCommand.WAND -> giveWand(player)
+            BuilderRootCommand.WAND -> giveTool(player, BuilderHandTool.SELECTOR)
+            BuilderRootCommand.ROTATE -> giveTool(player, BuilderHandTool.ROTATE)
+            BuilderRootCommand.BUILDWAND -> giveTool(player, BuilderHandTool.BUILDWAND)
             BuilderRootCommand.CLEAR -> clearSelection(player)
             BuilderRootCommand.FILL -> {
                 val material = materialArgument(player, args.getOrNull(1))
@@ -1937,6 +1949,8 @@ internal class BuilderToolsRuntime(
         BuilderPermissionPolicy.canUseAny(player::hasPermission)
 
     private fun rootCommandAvailable(player: Player, command: BuilderRootCommand): Boolean = when (command) {
+        BuilderRootCommand.ROTATE -> BuilderPermissionPolicy.canUse(BuilderFeature.ROTATE, player::hasPermission)
+        BuilderRootCommand.BUILDWAND -> BuilderPermissionPolicy.canUse(BuilderFeature.BUILDWAND, player::hasPermission)
         BuilderRootCommand.FILL -> BuilderPermissionPolicy.canUse(BuilderFeature.FILL, player::hasPermission)
         BuilderRootCommand.REPLACE -> BuilderPermissionPolicy.canUse(BuilderFeature.REPLACE, player::hasPermission)
         BuilderRootCommand.DISCONNECT -> BuilderPermissionPolicy.canUse(BuilderFeature.FENCE_DISCONNECT, player::hasPermission)
@@ -1950,45 +1964,35 @@ internal class BuilderToolsRuntime(
         else -> true
     }
 
-    private fun giveWand(player: Player) {
-        if (isSelector(player.inventory.itemInMainHand)) {
-            player.inventory.setItemInMainHand(styleWand(player.inventory.itemInMainHand.clone(), player))
-            send(player, "wand.received")
-            return
-        }
-        val wand = styleWand(ItemStack(Material.ECHO_SHARD), player)
-        if (!BuilderGameModePolicy.usesInventory(player.gameMode)) {
-            when (BuilderOwnedToolExchange.replaceOnePlainHeld(player, Material.ECHO_SHARD, wand)) {
-                BuilderOwnedToolExchangeResult.REPLACED -> Unit
-                BuilderOwnedToolExchangeResult.WRONG_ITEM -> {
-                    if (player.inventory.itemInMainHand.type.isAir) {
-                        player.inventory.setItemInMainHand(wand)
-                    } else if (player.inventory.addItem(wand).isNotEmpty()) {
-                        throw BuilderUserFailure("wand.inventory-full")
-                    }
-                }
-                BuilderOwnedToolExchangeResult.INVENTORY_FULL -> throw BuilderUserFailure("wand.inventory-full")
-            }
-            send(player, "wand.received")
-            return
-        }
-        when (BuilderOwnedToolExchange.replaceOnePlainHeld(player, Material.ECHO_SHARD, wand)) {
-            BuilderOwnedToolExchangeResult.REPLACED -> Unit
-            BuilderOwnedToolExchangeResult.WRONG_ITEM -> throw BuilderUserFailure("wand.material-required")
-            BuilderOwnedToolExchangeResult.INVENTORY_FULL -> throw BuilderUserFailure("wand.inventory-full")
-        }
-        send(player, "wand.received")
-    }
-
-    private fun styleWand(item: ItemStack, player: Player): ItemStack = item.apply {
-        editMeta { meta ->
+    private fun giveTool(player: Player, tool: BuilderHandTool) {
+        tool.feature?.let { ensureFeaturePermission(player, it) }
+        val held = player.inventory.itemInMainHand
+        val existing = if (tool == BuilderHandTool.SELECTOR) isSelector(held) else BuilderHandTool.direct(held) == tool
+        val item = if (existing) held.clone() else ItemStack(tool.material)
+        item.editMeta { meta ->
             BuilderItemPresentation.apply(
                 meta,
-                messages.render("wand.name", locale(player)),
-                messages.renderLines("wand.lore", locale(player)),
+                messages.render("${tool.path}.name", locale(player)),
+                messages.renderLines("${tool.path}.lore", locale(player)),
             )
-            meta.persistentDataContainer.set(wandKey, PersistentDataType.BYTE, 1)
+            meta.persistentDataContainer.set(tool.key, PersistentDataType.BYTE, 1)
         }
+        fun giveCreative() {
+            if (held.type.isAir) player.inventory.setItemInMainHand(item)
+            else if (player.inventory.addItem(item).isNotEmpty()) throw BuilderUserFailure("wand.inventory-full")
+        }
+        val survival = BuilderGameModePolicy.usesInventory(player.gameMode)
+        when {
+            existing -> player.inventory.setItemInMainHand(item)
+            !survival && tool != BuilderHandTool.SELECTOR -> giveCreative()
+            else -> when (BuilderOwnedToolExchange.replaceOnePlainHeld(player, tool.material, item)) {
+                BuilderOwnedToolExchangeResult.REPLACED -> Unit
+                BuilderOwnedToolExchangeResult.WRONG_ITEM ->
+                    if (survival) throw BuilderUserFailure("${tool.path}.material-required") else giveCreative()
+                BuilderOwnedToolExchangeResult.INVENTORY_FULL -> throw BuilderUserFailure("wand.inventory-full")
+            }
+        }
+        send(player, "${tool.path}.received")
     }
 
     private fun setPosition(player: Player, location: Location, first: Boolean) {
@@ -2235,6 +2239,7 @@ internal class BuilderToolsRuntime(
         skippedUnsafeBlocks: Int = 0,
         validate: Boolean = true,
         moveDeconstruction: BuilderMoveDeconstruction? = null,
+        layerOrigin: BuilderBlockPos? = null,
     ): BuilderPlan {
         val now = System.currentTimeMillis()
         return BuilderPlan(
@@ -2254,6 +2259,7 @@ internal class BuilderToolsRuntime(
             bookSchematicSha256 = bookSchematicSha256,
             skippedUnsafeBlocks = skippedUnsafeBlocks,
             moveDeconstruction = moveDeconstruction,
+            layerOrigin = layerOrigin,
             createdAtMillis = now,
             expiresAtMillis = now + config.planTtl.toMillis(),
         ).let { if (validate) it.validated(config.maxChangesFor(kind)) else it }
@@ -2737,19 +2743,26 @@ internal class BuilderToolsRuntime(
 
     private fun startJournaledOperation(player: Player, plan: BuilderPlan, plannedMode: GameMode) {
         val now = System.currentTimeMillis()
+        val inventoryBefore = try {
+            stateService.captureEnvelope(player, now)
+        } catch (failure: Throwable) {
+            // No journal or registered operation can retire this lease yet.
+            operationLocks.unlock(plan)
+            throw failure
+        }
         val record = BuilderJournalRecord(
             operationId = plan.id,
             playerId = player.uniqueId,
             playerName = player.name,
             phase = BuilderJournalPhase.PREPARED,
             plan = plan,
-            inventoryBefore = stateService.captureEnvelope(player, now),
+            inventoryBefore = inventoryBefore,
             createdAtMillis = plan.createdAtMillis,
             updatedAtMillis = now,
         )
         val operation = BuilderActiveOperation(record, plannedMode)
         operationLocks.register(operation)
-        send(player, "operation.started", mapOf("count" to messages.literal(plan.changes.size)))
+        if (!plan.isHandAction()) send(player, "operation.started", mapOf("count" to messages.literal(plan.changes.size)))
         writeAsync(
             action = { journal.commit(record) },
             callback = { durable, failure ->
@@ -3306,11 +3319,11 @@ internal class BuilderToolsRuntime(
     private fun beginValidatedMutation(player: Player, operation: BuilderActiveOperation) {
         if (closed || operationLocks.operation(player.uniqueId) !== operation) return
         val record = operation.record
-        if (player.gameMode != operation.gameMode) {
-            rollback(player, operation, "game mode changed before apply")
+        if (player.gameMode != operation.gameMode || player.isDead) {
+            rollback(player, operation, "player unavailable before apply")
             return
         }
-        if (!BuilderInventory.snapshotInventoryMatches(player, record.inventoryBefore)) {
+        if (record.plan.kind != BuilderPlanKind.ROTATE && !BuilderInventory.snapshotInventoryMatches(player, record.inventoryBefore)) {
             rollback(player, operation, "inventory changed before apply")
             return
         }
@@ -3331,7 +3344,7 @@ internal class BuilderToolsRuntime(
                     record.plan.toolDamage,
                 )
             }
-            player.updateInventory()
+            if (record.plan.kind != BuilderPlanKind.ROTATE) player.updateInventory()
         } catch (failure: Throwable) {
             rollback(player, operation, failure.message ?: "pre-apply validation failed")
             return
@@ -3359,10 +3372,13 @@ internal class BuilderToolsRuntime(
             val changes = plan.changes
             while (processed < config.blocksPerTick && operation.appliedChanges < changes.size) {
                 val change = changes[operation.appliedChanges]
-                val block = block(requireWorld(change.position.worldId), change.position)
+                val world = requireWorld(change.position.worldId)
+                if (!world.isChunkLoaded(change.position.x shr 4, change.position.z shr 4)) throw BuilderUserFailure("errors.chunk-unloaded")
+                val block = block(world, change.position)
                 val after = Bukkit.createBlockData(change.afterBlockData)
                 ensureMutable(player, block, after.material.takeUnless(Material::isAir), plan.fillSelection)
                 check(block.blockData.asString == change.beforeBlockData) { "block changed after confirmation" }
+                handTools.validate(player, plan, block, after)
                 val changed = change.beforeBlockData != change.afterBlockData
                 val history = if (changed) coreProtect?.begin(operation.record.playerName, block) else null
                 if (changed) block.setBlockData(after, false)
@@ -3509,7 +3525,7 @@ internal class BuilderToolsRuntime(
             ),
         )
         val hasClipboard = clipboardController.current(player.uniqueId) != null
-        sendPlayerMessage(
+        if (!durable.plan.isHandAction()) sendPlayerMessage(
             player,
             if (BuilderOperationCompletion.repeatPaste(durable.plan.kind, hasClipboard)) {
                 completion.append(Component.newline()).append(messages.render("operation.paste-again", locale(player)))
@@ -3607,6 +3623,26 @@ internal class BuilderToolsRuntime(
         operationLocks.finish(operation)
     }
 
+    private fun revalidateChange(
+        player: Player, plan: BuilderPlan, change: BuilderBlockChange, systemBookException: Boolean = false,
+    ) {
+        val world = requireWorld(change.position.worldId)
+        if (!world.isChunkLoaded(change.position.x shr 4, change.position.z shr 4)) throw BuilderUserFailure("errors.chunk-unloaded")
+        val block = block(world, change.position)
+        val after = Bukkit.createBlockData(change.afterBlockData)
+        ensureMutable(player, block, after.material.takeUnless(Material::isAir), plan.fillSelection)
+        if (block.blockData.asString != change.beforeBlockData) throw BuilderUserFailure("errors.expired")
+        if (!block.type.isAir && !safety.isSafeExisting(block) && !safety.isReplaceable(block)) {
+            throw BuilderUserFailure("errors.expired")
+        }
+        val safeSystemContainer =
+            systemBookException &&
+                (safety.isSafeSystemLootContainer(after) || safety.isSafeSystemFurniture(after))
+        if (!after.material.isAir && !safety.isSafePlacement(after) && !safeSystemContainer && after.material !in safety.replaceable) {
+            throw BuilderUserFailure("errors.plan-failed")
+        }
+    }
+
     private fun revalidatePlanAsync(
         player: Player, plan: BuilderPlan, construction: BuilderConstructionProjectRecord?, isCurrent: () -> Boolean,
     ): CompletableFuture<Unit> {
@@ -3624,21 +3660,7 @@ internal class BuilderToolsRuntime(
             planningTasks.capture(isCurrent) {
                 if (index >= plan.changes.size) true else {
                     val change = plan.changes[index++]
-                    val world = requireWorld(change.position.worldId)
-                    if (!world.isChunkLoaded(change.position.x shr 4, change.position.z shr 4)) throw BuilderUserFailure("errors.chunk-unloaded")
-                    val block = block(world, change.position)
-                    val after = Bukkit.createBlockData(change.afterBlockData)
-                    ensureMutable(player, block, after.material.takeUnless(Material::isAir), plan.fillSelection)
-                    if (block.blockData.asString != change.beforeBlockData) throw BuilderUserFailure("errors.expired")
-                    if (!block.type.isAir && !safety.isSafeExisting(block) && !safety.isReplaceable(block)) {
-                        throw BuilderUserFailure("errors.expired")
-                    }
-                    val safeSystemContainer =
-                        change.position in systemBookExceptionPositions &&
-                            (safety.isSafeSystemLootContainer(after) || safety.isSafeSystemFurniture(after))
-                    if (!after.material.isAir && !safety.isSafePlacement(after) && !safeSystemContainer && after.material !in safety.replaceable) {
-                        throw BuilderUserFailure("errors.plan-failed")
-                    }
+                    revalidateChange(player, plan, change, change.position in systemBookExceptionPositions)
                     index >= plan.changes.size
                 }
             }
@@ -3702,7 +3724,7 @@ internal class BuilderToolsRuntime(
         send(player, "selection.cleared")
     }
 
-    private fun prepareUndo(player: Player) {
+    private fun prepareUndo(player: Player, layerOnly: Boolean = false) {
         ensureAvailable(player)
         val now = System.currentTimeMillis()
         val source = committedRecords.values
@@ -3711,15 +3733,18 @@ internal class BuilderToolsRuntime(
             .filter { it.plan.kind != BuilderPlanKind.UNDO && it.operationId !in consumedUndoSources }
             .filter { (it.committedAtMillis ?: 0L) + config.undoTtl.toMillis() > now }
             .maxByOrNull { it.committedAtMillis ?: 0L }
-            ?: throw BuilderUserFailure("errors.undo-missing")
+            ?: throw BuilderUserFailure(if (layerOnly) "buildwand.no-undo" else "errors.undo-missing")
+        if (layerOnly && source.plan.kind != BuilderPlanKind.BUILDWAND) throw BuilderUserFailure("buildwand.no-undo")
         val maximum = config.maxChanges
         val template = newPlan(player, BuilderPlanKind.UNDO, emptyList(), emptyList(), emptyList(), sourceRecordId = source.operationId, validate = false)
-        startPlanning(player) { _ -> planningTasks.compute {
+        fun inverse(): BuilderPlan {
             val changes = source.plan.changes.asReversed().map { BuilderBlockChange(it.position, it.afterBlockData, it.beforeBlockData) }
             val exchange = BuilderUndoRules.exchangeFor(source.plan)
-            template.copy(changes = changes, costs = exchange.costs, rewards = exchange.rewards,
+            return template.copy(changes = changes, costs = exchange.costs, rewards = exchange.rewards,
                 fillSelection = source.plan.fillSelection).validated(maximum)
-        } }
+        }
+        if (layerOnly) startHandAction(player, inverse())
+        else startPlanning(player) { _ -> planningTasks.compute(::inverse) }
     }
 
     private fun showStatus(player: Player) {
@@ -4118,7 +4143,9 @@ internal class BuilderToolsRuntime(
                     if (changeIndex < 0) {
                         // Inventory restoration is admitted only after the entire
                         // world preimage has been restored under the block lease.
-                        if (record.phase == BuilderJournalPhase.PREPARED) acknowledge += record else playerRecoveries.add(record)
+                        if (record.phase == BuilderJournalPhase.PREPARED || record.plan.kind == BuilderPlanKind.ROTATE) {
+                            acknowledge += record
+                        } else playerRecoveries.add(record)
                         recordIndex++
                     }
                 }
@@ -4300,6 +4327,54 @@ internal class BuilderToolsRuntime(
         refreshWorldEditSelection(player)
     }
 
+    private fun canUseHandTool(player: Player): Boolean {
+        val id = player.uniqueId
+        if (closed || player.isDead || operationLocks.isPlayerLocked(id) || previews.contains(id) ||
+            entityEditor?.isEditing(player) == true || pastePreview.capturesInput(id) || id in moveDirectionPicks ||
+            bookRequests.contains(id) || BuildingManager.pending(id) != null) return false
+        return try {
+            ensureOperationalContext(player)
+            true
+        } catch (_: BuilderUserFailure) { false }
+    }
+
+    private fun BuilderPlan.isHandAction() = kind == BuilderPlanKind.ROTATE || kind == BuilderPlanKind.BUILDWAND ||
+        kind == BuilderPlanKind.UNDO && committedRecords[sourceRecordId]?.plan?.kind == BuilderPlanKind.BUILDWAND
+
+    // The click confirms an exact, small snapshot. No other plan is displaced or left confirmable.
+    private fun startHandAction(player: Player, plan: BuilderPlan) {
+        check(plan.isHandAction() && plan.changes.size <= BuilderLayerShape.LIMIT)
+        preflightPlan(player, plan)
+        // In particular, never journal an inverse whose source has since been mined.
+        plan.changes.forEach { revalidateChange(player, plan, it) }
+        physicsUpdater.validate()
+        if (!operationLocks.tryLock(plan)) throw BuilderUserFailure("errors.busy")
+        startJournaledOperation(player, plan, player.gameMode)
+    }
+
+    private fun handleHandTool(event: PlayerInteractEvent, tool: BuilderHandTool) {
+        val player = event.player
+        val denied = event.useItemInHand() == org.bukkit.event.Event.Result.DENY ||
+            event.useInteractedBlock() == org.bukkit.event.Event.Result.DENY
+        event.isCancelled = true
+        val block = event.clickedBlock ?: return
+        if (denied || event.hand != EquipmentSlot.HAND || BuilderHandTool.direct(player.inventory.itemInMainHand) != tool) return
+        val forward = event.action == Action.RIGHT_CLICK_BLOCK
+        if (tool == BuilderHandTool.BUILDWAND && !forward && !player.isSneaking) return
+        runBuilderAction(player, tool.path) {
+            ensureAvailable(player)
+            ensureFeaturePermission(player, checkNotNull(tool.feature))
+            if (!canUseHandTool(player)) throw BuilderUserFailure("errors.busy")
+            if (tool == BuilderHandTool.BUILDWAND && !forward) {
+                prepareUndo(player, layerOnly = true)
+            } else {
+                val action = handTools.plan(player, tool, block, event.blockFace, forward)
+                startHandAction(player, newPlan(player, action.kind, action.changes, action.costs, emptyList(), layerOrigin = action.origin))
+            }
+            handTools.clear(player.uniqueId)
+        }
+    }
+
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
     fun onInteract(event: PlayerInteractEvent) {
         val player = event.player
@@ -4343,6 +4418,16 @@ internal class BuilderToolsRuntime(
             ) && bookPreviewPresentation.intercept(player)) {
             event.isCancelled = true
             return
+        }
+        if (event.action == Action.LEFT_CLICK_BLOCK || event.action == Action.RIGHT_CLICK_BLOCK) {
+            if (event.hand == EquipmentSlot.OFF_HAND && BuilderHandTool.direct(player.inventory.itemInMainHand) != null) {
+                event.isCancelled = true
+                return
+            }
+            event.item?.let(BuilderHandTool::direct)?.let { tool ->
+                handleHandTool(event, tool)
+                return
+            }
         }
         val item = event.item ?: return
         if (event.hand == EquipmentSlot.HAND) {
@@ -4643,6 +4728,7 @@ internal class BuilderToolsRuntime(
 
     @EventHandler(priority = EventPriority.MONITOR)
     fun onQuit(event: PlayerQuitEvent) {
+        handTools.clear(event.player.uniqueId)
         interruptConstruction(event.player.uniqueId, retiring = true)
         returnExpiry.presence(event.player.uniqueId, false)
         moveDirectionPicks.remove(event.player.uniqueId)
@@ -4783,7 +4869,7 @@ internal class BuilderToolsRuntime(
 
     private fun isSelector(item: ItemStack): Boolean {
         if (item.type.isAir) return false
-        if (item.itemMeta?.persistentDataContainer?.has(wandKey, PersistentDataType.BYTE) == true) return true
+        if (item.itemMeta?.persistentDataContainer?.has(BuilderHandTool.SELECTOR.key, PersistentDataType.BYTE) == true) return true
         if (item.type != Material.ECHO_SHARD) return false
         return plainDisplayName(item) == "Инструмент демонтажа"
     }

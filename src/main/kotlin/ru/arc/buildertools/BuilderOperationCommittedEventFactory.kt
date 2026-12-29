@@ -6,6 +6,7 @@ import ru.ruscrafting.builder.api.BuilderPlacedBlock
 
 internal object BuilderOperationCommittedEventFactory {
     private val eligibleKinds = setOf(
+        BuilderPlanKind.BUILDWAND,
         BuilderPlanKind.FILL,
         BuilderPlanKind.REPLACE,
         BuilderPlanKind.PASTE,

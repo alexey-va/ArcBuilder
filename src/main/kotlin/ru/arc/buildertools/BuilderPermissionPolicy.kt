@@ -6,6 +6,8 @@ package ru.arc.buildertools
 internal enum class BuilderFeature(
     val canonicalPermission: String,
 ) {
+    ROTATE("arcbuild.rotate"),
+    BUILDWAND("arcbuild.buildwand"),
     FILL("arcbuild.fill"),
     REPLACE("arcbuild.replace"),
     FENCE_DISCONNECT("arcbuild.disconnect"),

@@ -111,6 +111,9 @@ placeholders:
   z: '-506'
 
 glyphs:
+  - {character: '', provider: 'minecraft:default'}
+  - {character: '', provider: 'minecraft:default'}
+  - {character: '', provider: 'minecraft:default'}
   - character: '🛠'
     path: '@ops/classic_survival/plugins/ItemsAdder/contents/arc/resourcepack/arc/textures/glyphs/builder_mark.png'
     height: 7
@@ -124,6 +127,18 @@ glyphs:
 
 surfaces:
   hud:
+    - id: rotation-wrench-unsupported
+      actionbar: builder:rotate.unsupported
+    - id: building-wand-unsupported
+      actionbar: builder:buildwand.unsupported
+    - id: building-wand-missing
+      actionbar: builder:buildwand.missing
+    - id: building-wand-blocked
+      actionbar: builder:buildwand.blocked
+    - id: building-wand-changed
+      actionbar: builder:buildwand.changed
+    - id: building-wand-no-undo
+      actionbar: builder:buildwand.no-undo
     - id: placement-assist-line-ready
       actionbar: builder:assist.row-ready-v2
       placeholders: {orientation: 'восток'}
@@ -174,6 +189,14 @@ surfaces:
       material: ECHO_SHARD
       name: builder:wand.name
       lore: builder:wand.lore
+    - id: rotation-wrench
+      material: IRON_INGOT
+      name: builder:rotate.name
+      lore: builder:rotate.lore
+    - id: building-wand
+      material: BLAZE_ROD
+      name: builder:buildwand.name
+      lore: builder:buildwand.lore
     - id: crown-brush
       material: BRUSH
       name: builder:crown-brush.name

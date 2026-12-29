@@ -40,6 +40,16 @@ and one unfinished project's stage, progress and blocker. Neither command starts
   Each accepted placement still uses native reach, protection, collision,
   inventory and physics checks. Ticks refresh guidance and never place blocks.
   Stairs, slabs, containers and custom items retain ordinary vanilla placement.
+- `/builder rotate` turns one plain iron ingot in the main hand into a wrench.
+  Right-click a supported block for its next orientation, left-click for the
+  previous one. Logs cycle axes, stairs turn around the vertical axis and
+  single slabs switch halves. Containers and coupled blocks are excluded.
+- `/builder buildwand` binds a plain blaze rod. Aim at a face to preview a
+  connected layer of up to nine matching blocks. Right-click to build exactly
+  that outline. Shift-left-click a block to undo the most recent operation
+  if it was a wand layer and is still intact. Survival uses matching plain
+  items from inventory. Creative needs neither ingredients nor building stock.
+  A legacy BuildersWand blaze rod with string ID `1` also works directly.
 - `/builder wand` gives selection guidance. Left click selects point 1; right
   click selects point 2. Distinct straight BlockDisplay outlines remain visible
   until the selection is cleared or expires.

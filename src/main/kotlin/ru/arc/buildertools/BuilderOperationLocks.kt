@@ -374,7 +374,11 @@ internal class BuilderOperationLocks(plugin: Plugin) : Listener, AutoCloseable {
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
     fun onDamage(event: EntityDamageEvent) {
-        if ((event.entity as? Player)?.uniqueId?.let(::isPlayerLocked) == true) event.isCancelled = true
+        val id = (event.entity as? Player)?.uniqueId ?: return
+        // A wrench never exchanges inventory. Holding its block lease must not grant damage immunity.
+        if (isRecoveryLocked(id) || isBookLocked(id) ||
+            activeOperations[id]?.let { it.record.plan.kind != BuilderPlanKind.ROTATE } == true
+        ) event.isCancelled = true
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)

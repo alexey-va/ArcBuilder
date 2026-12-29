@@ -8,6 +8,7 @@ import org.bukkit.Color
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.World
+import org.bukkit.block.BlockFace
 import org.bukkit.block.data.BlockData
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
@@ -46,6 +47,8 @@ internal interface BuilderDisplayRenderer : BuildBookPreviewBridge, AutoCloseabl
     fun placementAssist(player: Player, position: BuilderBlockPos, blocked: Boolean) = Unit
     fun placementAssistReady(player: Player, position: BuilderBlockPos, blocked: Boolean): Boolean = false
     fun clearPlacementAssist(playerId: UUID) = Unit
+    fun layerPreview(player: Player, positions: List<BuilderBlockPos>, material: BlockData, face: BlockFace): Boolean = false
+    fun clearLayerPreview(playerId: UUID) = Unit
     fun paste(player: Player, model: BuilderPastePreviewModel, anchor: BuilderBlockPos, displayed: (BuilderBlockPos) -> Unit) = Unit
     fun freezePaste(playerId: UUID) = Unit
     fun fixedPaste(player: Player, anchor: BuilderBlockPos) = Unit
@@ -116,7 +119,9 @@ internal class BuilderBlockDisplayRenderer(
     private val blockDataRotation: BuilderBlockDataRotation = PaperBuilderBlockDataRotation,
     private val worldBookControlsEnabled: Boolean = false,
 ) : BuilderDisplayRenderer, Listener {
-    private enum class Layer { SELECTION, TARGET, ASSIST, PASTE, PASTE_ORIGIN, PLAN, BOOK }
+    private enum class Layer(val compact: Boolean = false) {
+        SELECTION, TARGET(true), ASSIST(true), WAND(true), PASTE, PASTE_ORIGIN, PLAN, BOOK
+    }
 
     private data class DisplaySpec(
         val x: Double,
@@ -166,6 +171,7 @@ internal class BuilderBlockDisplayRenderer(
     private class PlanCalculation(val plan: BuilderPlan)
     private var scenes = mutableMapOf<Pair<UUID, Layer>, Scene>()
     private val assistTargets = mutableMapOf<UUID, Pair<BuilderBlockPos, Boolean>>()
+    private val layerTargets = mutableMapOf<UUID, BuilderLayerPreview>()
     // The packet transport replaces one viewer's complete desired set. Keep its
     // chunk/reconnect lifecycle at that same boundary, across every visible layer.
     private val audiences = mutableMapOf<UUID, BuilderPacketScene>()
@@ -435,12 +441,48 @@ internal class BuilderBlockDisplayRenderer(
 
     override fun placementAssistReady(player: Player, position: BuilderBlockPos, blocked: Boolean): Boolean {
         if (closed || !player.isOnline || position.worldId != player.world.uid ||
+            player.uniqueId in layerTargets ||
             assistTargets[player.uniqueId] != (position to blocked) || scenes[player.uniqueId to Layer.ASSIST] == null) return false
         val connection = packets.targetConnection(player) ?: return false
         return connection.isAdmitted(targetDisplays(player))
     }
 
     override fun clearPlacementAssist(playerId: UUID) = remove(playerId, Layer.ASSIST)
+
+    override fun layerPreview(player: Player, positions: List<BuilderBlockPos>, material: BlockData, face: BlockFace): Boolean {
+        if (closed) return false
+        val id = player.uniqueId
+        val world = player.world.uid
+        if (!player.isOnline || positions.size !in 1..BuilderLayerShape.LIMIT || face !in BuilderPlacementAssistGeometry.cardinalFaces ||
+            positions.any { it.worldId != world }) {
+            clearLayerPreview(id)
+            return false
+        }
+        val target = BuilderLayerPreview(positions, face, material.asString)
+        if (layerTargets[id] != target) {
+            val geometry = target.geometry()
+            val gold = Color.fromRGB(0xFFE077)
+            val aqua = Color.fromRGB(0x62E7E1)
+            val specs = buildList {
+                addAll(edgeSpecs(geometry.anchor, BuilderLayerPreview.ANCHOR, gold))
+                addAll(edgeSpecs(geometry.grid, BuilderLayerPreview.GRID, aqua))
+                for (sample in geometry.samples) {
+                    add(DisplaySpec(sample.x, sample.y, sample.z, material, sample.scaleX, sample.scaleY, sample.scaleZ,
+                        glow = aqua, blockState = target.blockState))
+                }
+            }
+            if (specs.size > MAX_COMPACT_PREVIEW_DISPLAYS) {
+                clearLayerPreview(id)
+                return false
+            }
+            replace(player, Layer.WAND, specs)
+            layerTargets[id] = target
+        }
+        val scene = scenes[id to Layer.WAND] ?: return false
+        return packets.targetConnection(player)?.isAdmitted(scene.entities.values.toList()) == true
+    }
+
+    override fun clearLayerPreview(playerId: UUID) = remove(playerId, Layer.WAND)
 
     override fun suppressSelectionGlow(playerId: UUID, suppressed: Boolean) {
         if (closed) return
@@ -807,7 +849,7 @@ internal class BuilderBlockDisplayRenderer(
             return
         }
         val previousEntities = previous?.entities.orEmpty()
-        val keyedSpecs = if (layer == Layer.TARGET || layer == Layer.ASSIST)
+        val keyedSpecs = if (layer.compact)
             specs.mapIndexed { index, spec -> spec.copy(part = index) } else specs
         val nextSpecs = keyedSpecs.associateBy(DisplaySpec::key)
         val delta = BuilderDisplaySceneDiff.between(previousEntities.keys, nextSpecs.keys.toList())
@@ -842,7 +884,7 @@ internal class BuilderBlockDisplayRenderer(
 
     private fun syncScene(key: Pair<UUID, Layer>) {
         if (closed) return
-        if (key.second == Layer.TARGET || key.second == Layer.ASSIST) {
+        if (key.second.compact) {
             val player = Bukkit.getPlayer(key.first)
             if (player == null) targetAudiences.remove(key.first)?.close() else syncTarget(player)
             return
@@ -864,8 +906,12 @@ internal class BuilderBlockDisplayRenderer(
             .update(displays, mapOf(id to BuilderPacketViewer(connection, chunkVisibility(viewer))))
     }
 
-    private fun targetDisplays(viewer: Player) = listOf(Layer.TARGET, Layer.ASSIST).flatMap { layer ->
-        scenes[viewer.uniqueId to layer]?.takeIf { viewer.isOnline && viewer.world.uid == it.worldId }?.entities?.values.orEmpty()
+    private fun targetDisplays(viewer: Player): List<BuilderPacketDisplay> {
+        if (!viewer.isOnline) return emptyList()
+        fun visible(layer: Layer) = scenes[viewer.uniqueId to layer]?.takeIf { viewer.world.uid == it.worldId }
+        // The held wand owns the compact frame. Never mix a second tool's cursor into it.
+        return visible(Layer.WAND)?.entities?.values?.toList()
+            ?: listOf(Layer.TARGET, Layer.ASSIST).flatMap { visible(it)?.entities?.values.orEmpty() }
     }
 
     private fun syncViewer(viewer: Player) {
@@ -876,7 +922,7 @@ internal class BuilderBlockDisplayRenderer(
         }
         val displays = buildList {
             scenes.forEach { (key, scene) ->
-                if (key.second != Layer.TARGET && key.second != Layer.ASSIST && viewer.world.uid == scene.worldId && (viewerId == key.first ||
+                if (!key.second.compact && viewer.world.uid == scene.worldId && (viewerId == key.first ||
                     key.second == Layer.BOOK && viewer.hasPermission(BUILDER_PREVIEW_ADMIN_PERMISSION))) {
                     if (key.second == Layer.SELECTION && key.first in suppressedSelectionGlow) {
                         addAll(scene.entities.values.map { it.copy(glowing = false) })
@@ -937,6 +983,7 @@ internal class BuilderBlockDisplayRenderer(
 
     private fun remove(playerId: UUID, layer: Layer) {
         if (layer == Layer.ASSIST) assistTargets.remove(playerId)
+        if (layer == Layer.WAND) layerTargets.remove(playerId)
         val key = playerId to layer
         if (scenes.remove(key) != null) syncScene(key)
     }
@@ -983,6 +1030,7 @@ internal class BuilderBlockDisplayRenderer(
         bookSites.clear()
         scenes.clear()
         assistTargets.clear()
+        layerTargets.clear()
         movingPreviews.clear()
         pendingPlans.clear()
         pasteModels.clear()

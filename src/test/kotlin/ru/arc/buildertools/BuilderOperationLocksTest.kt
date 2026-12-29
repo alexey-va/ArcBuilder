@@ -6,6 +6,7 @@ import io.kotest.matchers.shouldBe
 import org.bukkit.GameMode
 import org.bukkit.Material
 import org.bukkit.event.block.BlockBreakEvent
+import org.bukkit.event.entity.EntityDamageEvent
 import org.bukkit.event.player.PlayerCommandPreprocessEvent
 import ru.arc.paper.playerstate.PaperPlayerStateEnvelope
 import ru.arc.paper.testing.MockBukkitTestRuntime
@@ -87,6 +88,30 @@ class BuilderOperationLocksTest : FunSpec({
                 val breakAfterFinish = BlockBreakEvent(block, other)
                 paper.callEvent(breakAfterFinish)
                 breakAfterFinish.isCancelled shouldBe false
+            }
+        }
+    }
+
+    test("a wrench lease protects the block but does not suppress fall damage") {
+        MockBukkitTestRuntime.open().use { paper ->
+            val plugin = paper.createSimplePlugin("RotationLocks")
+            val player = paper.addPlayer("Builder")
+            val block = player.world.getBlockAt(1, 64, 1)
+            val operation = activeOperation()
+            val plan = operation.record.plan.copy(
+                playerId = player.uniqueId, kind = BuilderPlanKind.ROTATE, changes = listOf(
+                    BuilderBlockChange(BuilderBlockPos(player.world.uid, 1, 64, 1), "minecraft:oak_log[axis=x]", "minecraft:oak_log[axis=y]"),
+                ),
+            )
+            operation.record = operation.record.copy(playerId = player.uniqueId, plan = plan).validated()
+            BuilderOperationLocks(plugin).use { locks ->
+                locks.tryLock(plan) shouldBe true
+                locks.register(operation)
+                paper.callEvent(BlockBreakEvent(block, player)).isCancelled shouldBe true
+                fun fall() = paper.callEvent(EntityDamageEvent(player, EntityDamageEvent.DamageCause.FALL, 2.0))
+                fall().isCancelled shouldBe false
+                locks.lockRecovery(player.uniqueId)
+                fall().isCancelled shouldBe true
             }
         }
     }

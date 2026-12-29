@@ -3,6 +3,7 @@ package ru.arc.buildertools
 import org.bukkit.FluidCollisionMode
 import org.bukkit.Location
 import org.bukkit.entity.Player
+import org.bukkit.util.RayTraceResult
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -11,7 +12,11 @@ import kotlin.math.min
 internal object BuilderSelectionTarget {
     const val RANGE = 5.0
 
-    fun resolve(player: Player, maximumRange: Double): BuilderBlockPos? {
+    private class Ray(val end: Location, val hit: RayTraceResult?)
+
+    fun hit(player: Player, maximumRange: Double): RayTraceResult? = trace(player, maximumRange)?.hit
+
+    private fun trace(player: Player, maximumRange: Double): Ray? {
         val range = min(RANGE, maximumRange)
         if (!range.isFinite() || range <= 0.0) return null
         val world = player.world
@@ -30,7 +35,14 @@ internal object BuilderSelectionTarget {
                 if (!world.isChunkLoaded(x, z)) return null
             }
         }
-        val hit = world.rayTraceBlocks(eye, direction, range, FluidCollisionMode.NEVER, false)
+        return Ray(end, world.rayTraceBlocks(eye, direction, range, FluidCollisionMode.NEVER, false))
+    }
+
+    fun resolve(player: Player, maximumRange: Double): BuilderBlockPos? {
+        val ray = trace(player, maximumRange) ?: return null
+        val world = player.world
+        val end = ray.end
+        val hit = ray.hit
         val block = hit?.hitBlock
         val air = player.isSneaking
         val position = if (block != null) {

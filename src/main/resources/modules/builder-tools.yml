@@ -559,6 +559,8 @@ locales:
       - "<click:run_command:'/builder assist on'><#72ebc5><underlined>Включить помощника строительства</underlined></click> <#e6fff3>— ряд и плоскость выбираются по твоим блокам"
       - "<#d48763>/builder display <#e6fff3>— редактор декораций (отдельное право)"
       - "<#8c8c8c>   <#d48763>/builder wand <#e6fff3>— выделить область"
+      - "<#8c8c8c>   <click:suggest_command:'/builder rotate'><#d48763>/builder rotate</click> <#e6fff3>— <hover:show_text:'Поворачивает блок на месте. В творчестве слиток не нужен.'>ключ из железного слитка</hover>"
+      - "<#8c8c8c>   <click:suggest_command:'/builder buildwand'><#d48763>/builder buildwand</click> <#e6fff3>— <hover:show_text:'Добавляет слой до 9 блоков. В творчестве материалы не нужны.'>палочка из огненного стержня</hover>"
       - "<#8c8c8c>   <#d48763>/builder fill [блок] <#e6fff3>— заполнить пустоты"
       - "<#8c8c8c>   <#d48763>/builder replace старый новый [confirm] <#e6fff3>— замена"
       - "<#8c8c8c>   <#d48763>/builder disconnect [confirm] <#e6fff3>— без превью"
@@ -733,6 +735,38 @@ locales:
 
         <prefix><#ff9f0f>В выживании нужен обычный осколок эха.
         <#8c8c8c>   <#e6fff3>Держите его в основной руке.
+    rotate:
+      name: "<!italic><#d48763><bold>Поворотный ключ"
+      lore:
+        - "<!italic>"
+        - "<!italic><#e6fff3>Поворачивает блок на месте."
+        - "<!italic>"
+        - "<!italic><!bold><white><lang_or:arc.ui.control.rmb:ПКМ:'<font:minecraft:default><white><!bold><!italic>'></white><#92bed8> — следующее положение"
+        - "<!italic><!bold><white><lang_or:arc.ui.control.lmb:ЛКМ:'<font:minecraft:default><white><!bold><!italic>'></white><#92bed8> — предыдущее положение"
+        - "<!italic>"
+        - "<!italic><#b8b8b8>Плита меняет высоту, бревно — ось."
+      material-required: "<prefix><#ff9f0f>В основную руку — <#e6fff3>обычный железный слиток<#ff9f0f>."
+      received: "<prefix><#72ebc5>Поворотный ключ готов. <#e6fff3>Наведите его на блок."
+      unsupported: "<#ff9f0f>Этот блок нельзя повернуть."
+    buildwand:
+      name: "<!italic><#d48763><bold>Палочка строителя"
+      lore:
+        - "<!italic>"
+        - "<!italic><#e6fff3>Наведите на грань блока, чтобы"
+        - "<!italic><#e6fff3>увидеть подсветку нового слоя."
+        - "<!italic>"
+        - "<!italic><!bold><white><lang_or:arc.ui.control.rmb:ПКМ:'<font:minecraft:default><white><!bold><!italic>'></white><#92bed8> — добавить до <#72ebc5>9 блоков"
+        - "<!italic><!bold><white><lang_or:arc.ui.control.shift:Shift:'<font:minecraft:default><white><!bold><!italic>'></white><#b8b8b8> + <white><lang_or:arc.ui.control.lmb:ЛКМ:'<font:minecraft:default><white><!bold><!italic>'></white><#92bed8> — отменить последний слой"
+        - "<!italic>"
+        - "<!italic><#b8b8b8>В выживании палочка берёт такие же"
+        - "<!italic><#b8b8b8>блоки из инвентаря."
+      material-required: "<prefix><#ff9f0f>В основную руку — <#e6fff3>обычный огненный стержень<#ff9f0f>."
+      received: "<prefix><#72ebc5>Палочка строителя готова. <#e6fff3>Выберите грань блока."
+      unsupported: "<#ff9f0f>Палочка не работает с этим блоком."
+      missing: "<#ff9f0f>В инвентаре нет таких блоков."
+      blocked: "<#ff9f0f>Здесь нет места или нельзя строить."
+      changed: "<#ff9f0f>Разметка изменилась. <#e6fff3>Нажмите <white><lang_or:arc.ui.control.rmb:ПКМ:'<font:minecraft:default><white><!bold><!italic>'></white> ещё раз."
+      no-undo: "<#ff9f0f>Палочкой нельзя отменить последнее действие."
     crown-brush:
       name: "<#d48763><bold>Кисть крон"
       lore:
@@ -1553,6 +1587,8 @@ locales:
       plan: "<prefix><#e6fff3><kind>: <hover:show_text:'Уже обработанные блоки и полный размер плана.'><#d48763><count>/<total> <#e6fff3>блоков</hover>."
       idle: "<prefix><#e6fff3>Нет выделения. <#8c8c8c>— <#d48763>/builder wand"
     kinds:
+      rotate: "<hover:show_text:'Ключ перебирает по кругу все доступные положения блока.'>Поворот блока</hover>"
+      buildwand: "<hover:show_text:'Палочка добавляет до 9 таких же блоков к выбранной грани.'>Новый слой</hover>"
       fill: "<hover:show_text:'Заполняет пустые и заменяемые места выбранным блоком.'>Заполнение</hover>"
       replace: "<hover:show_text:'Меняет в выделении только указанный старый блок на новый.'>Замена блоков</hover>"
       move: "<hover:show_text:'Переносит поддерживаемые блоки выделения на один блок по выбранной оси. Исходные позиции освобождаются только после подтверждения.'>Сдвиг области</hover>"
@@ -1770,6 +1806,8 @@ locales:
       - "<click:run_command:'/builder assist on'><#72ebc5><underlined>Enable placement assistant</underlined></click> <#e8dfd2>— your blocks establish the row and plane"
       - "<white>/builder display <#e8dfd2>— decoration editor (separate permission)"
       - "<dark_gray>   <white>/builder wand <gray>— prepare the selector"
+      - "<dark_gray>   <click:suggest_command:'/builder rotate'><white>/builder rotate</click> <gray>— <hover:show_text:'Rotates blocks in place. Creative mode needs no ingot.'>turn an iron ingot into a wrench</hover>"
+      - "<dark_gray>   <click:suggest_command:'/builder buildwand'><white>/builder buildwand</click> <gray>— <hover:show_text:'Adds up to 9 blocks at once. Creative mode needs no materials.'>turn a blaze rod into a wand</hover>"
       - "<dark_gray>   <white>/builder fill [block] <gray>— fill using your materials"
       - "<dark_gray>   <white>/builder replace old new [confirm] <gray>— replace"
       - "<dark_gray>   <white>/builder disconnect [confirm] <gray>— no preview"
@@ -1924,11 +1962,43 @@ locales:
         - "<reset>"
         - "<aqua>[▶] <gray>Left-click — position 1; right-click — position 2"
       received: "<prefix><green>Your echo shard is now the builder selector. <gray>Hold Shift to select air."
-      inventory-full: "<prefix><yellow>Free one slot or hold a single echo shard."
+      inventory-full: "<prefix><yellow>Free an inventory slot for the tool."
       material-required: |-
 
         <prefix><yellow>In survival, hold a plain echo shard.
         <dark_gray>   <gray>ARC never creates one for free.
+    rotate:
+      name: "<!italic><aqua><bold>Rotation wrench"
+      lore:
+        - "<!italic>"
+        - "<!italic><#e6fff3>Rotates a block in place."
+        - "<!italic>"
+        - "<!italic><!bold><white><lang_or:arc.ui.control.rmb:RMB:'<font:minecraft:default><white><!bold><!italic>'></white><#92bed8> — next orientation"
+        - "<!italic><!bold><white><lang_or:arc.ui.control.lmb:LMB:'<font:minecraft:default><white><!bold><!italic>'></white><#92bed8> — previous orientation"
+        - "<!italic>"
+        - "<!italic><#b8b8b8>Flips slabs and changes the axis of logs."
+      material-required: "<prefix><yellow>Hold a <white>plain iron ingot</white> in your main hand."
+      received: "<prefix><green>Rotation wrench ready. <gray>Aim at a block."
+      unsupported: "<yellow>This block can't be rotated."
+    buildwand:
+      name: "<!italic><aqua><bold>Builder's wand"
+      lore:
+        - "<!italic>"
+        - "<!italic><#e6fff3>Aim at a block face to see"
+        - "<!italic><#e6fff3>the next layer highlighted."
+        - "<!italic>"
+        - "<!italic><!bold><white><lang_or:arc.ui.control.rmb:RMB:'<font:minecraft:default><white><!bold><!italic>'></white><#92bed8> — add up to <#72ebc5>9 blocks"
+        - "<!italic><!bold><white><lang_or:arc.ui.control.shift:Shift:'<font:minecraft:default><white><!bold><!italic>'></white><#b8b8b8> + <white><lang_or:arc.ui.control.lmb:LMB:'<font:minecraft:default><white><!bold><!italic>'></white><#92bed8> — undo the last layer"
+        - "<!italic>"
+        - "<!italic><#b8b8b8>In Survival, the wand uses matching"
+        - "<!italic><#b8b8b8>blocks from your inventory."
+      material-required: "<prefix><yellow>Hold a <white>plain blaze rod</white> in your main hand."
+      received: "<prefix><green>Builder's wand ready. <gray>Aim at a block face."
+      unsupported: "<yellow>The wand can't copy this block."
+      missing: "<yellow>You have no matching blocks in your inventory."
+      blocked: "<yellow>No space or no permission to build here."
+      changed: "<yellow>Preview changed. <white>Press <lang_or:arc.ui.control.rmb:RMB:'<font:minecraft:default><white><!bold><!italic>'> again."
+      no-undo: "<yellow>The wand can't undo your last action."
     crown-brush:
       name: "<aqua><bold>Crown brush"
       lore:
@@ -2730,6 +2800,8 @@ locales:
       plan: "<prefix><yellow><white><kind></white>: <hover:show_text:'Processed blocks and the full plan size.'><white><count>/<total></white> blocks</hover>."
       idle: "<prefix><gray>No selection or active plan. Start with <white>/builder wand</white>."
     kinds:
+      rotate: "<hover:show_text:'The wrench cycles through the available orientations of a block.'>Block rotation</hover>"
+      buildwand: "<hover:show_text:'The wand adds up to 9 matching blocks to the selected face.'>New layer</hover>"
       fill: "<hover:show_text:'Fills empty and replaceable positions with the selected block.'>Fill</hover>"
       replace: "<hover:show_text:'Changes only the selected source block into the target block.'>Block replacement</hover>"
       move: "<hover:show_text:'Moves supported selection blocks one block along the chosen axis. Source positions are cleared only after confirmation.'>Selection move</hover>"

@@ -37,6 +37,11 @@ confirmation and creates no undo record. Insufficient materials
 leave both blocks and inventory untouched; supplying the missing item allows
 one commit, and a repeated confirmation cannot duplicate returned materials.
 
+The hand-tools journey checks the private layer displays with two clients.
+A Survival builder spends four planks and recovers them only once. The wrench
+cycles a log in both directions. In Creative, a left click rotates the log
+without mining it and the wand fills a nine-block layer without spending stock.
+
 The projects journey opens an empty six-row menu, checks the personal chest
 in slot 47 and clicks it. Both the command and menu must explain which server
 owns returns. The test verifies that the chest icon cannot be taken.
