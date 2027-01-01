@@ -1,6 +1,7 @@
 package ru.arc.buildertools
 
 import com.destroystokyo.paper.event.player.PlayerPostRespawnEvent
+import com.destroystokyo.paper.event.server.ServerTickStartEvent
 import io.papermc.paper.event.packet.PlayerChunkLoadEvent
 import io.papermc.paper.event.packet.PlayerChunkUnloadEvent
 import org.bukkit.Bukkit
@@ -60,6 +61,7 @@ internal interface BuilderDisplayRenderer : BuildBookPreviewBridge, AutoCloseabl
     fun clearPlan(playerId: UUID)
     fun clearPlayer(playerId: UUID)
     fun syncBookViewer(viewer: Player) = Unit
+    fun bookPlacementPending(site: ConstructionSite): Boolean = false
     fun closeAsync(): CompletableFuture<Void> { close(); return CompletableFuture.completedFuture(null) }
 }
 
@@ -138,6 +140,7 @@ internal class BuilderBlockDisplayRenderer(
         val glow: Color,
         val blockState: String = blockData.asString,
         val part: Int? = null,
+        val opaqueCell: BuilderBlockPos? = null,
     ) {
         // Captured once on the owning thread; retained specs never read Bukkit to rebuild a key.
         val key: DisplayKey = part?.let { DisplayKey.Part(it) } ?: DisplayKey.Geometry(x, y, z, blockState, scaleX, scaleY, scaleZ,
@@ -164,9 +167,17 @@ internal class BuilderBlockDisplayRenderer(
     private data class Scene(
         val worldId: UUID,
         val entities: Map<DisplayKey, BuilderPacketDisplay>,
+        val occlusion: BuilderBookOcclusion<DisplayKey>? = null,
+    )
+    private data class PreparedScene(
+        val pending: List<DisplayKey>,
+        val entities: MutableMap<DisplayKey, BuilderPacketDisplay>,
+        val reuse: Map<DisplayKey, BuilderPacketDisplay>,
+        val occlusion: BuilderBookOcclusion<DisplayKey>?,
     )
     private data class BookBlock(val blockData: BlockData) {
         val blockState = blockData.asString
+        val opaque = BuilderBookOcclusion.fullCube(blockData)
     }
     private data class BookModel(val blocks: List<BookBlock>, val bounds: List<BuilderBlockPos>)
     private class PlanCalculation(val plan: BuilderPlan)
@@ -176,6 +187,7 @@ internal class BuilderBlockDisplayRenderer(
     // The packet transport replaces one viewer's complete desired set. Keep its
     // chunk/reconnect lifecycle at that same boundary, across every visible layer.
     private val audiences = mutableMapOf<UUID, BuilderPacketScene>()
+    private val bookEyes = mutableMapOf<UUID, BuilderBlockPos>()
     private val targetAudiences = mutableMapOf<UUID, BuilderPacketScene>()
     private var suppressedSelectionGlow = mutableSetOf<UUID>()
     private var movingPreviews = mutableMapOf<Pair<UUID, Layer>, MovingPreview>()
@@ -201,6 +213,7 @@ internal class BuilderBlockDisplayRenderer(
         movementTask = checkNotNull(
             taskScope.runTimer(0L, movementPeriodTicks) {
                 movingPreviews.values.toList().forEach(MovingPreview::update)
+                refreshBookEyes()
             },
         ) { "Builder preview movement task scope is inactive" }
         guidanceTask = checkNotNull(
@@ -253,6 +266,8 @@ internal class BuilderBlockDisplayRenderer(
 
         private fun isVisible() = !closed && !previewClosed && player.isOnline && player.world.uid == worldId
 
+        fun awaitingPlacement() = !rendered || failed || suspended || !isVisible()
+
         fun update() {
             if (!isVisible()) {
                 suspend()
@@ -304,11 +319,13 @@ internal class BuilderBlockDisplayRenderer(
             val nextSpecs = LinkedHashMap<Int, DisplaySpec?>()
             val byKey = LinkedHashMap<DisplayKey, DisplaySpec>()
             val keys = ArrayList<DisplayKey>()
+            val cubes = mutableMapOf<BuilderBlockPos, DisplayKey>()
             fun retain(spec: DisplaySpec?, part: Int) {
                 if (spec != null) {
                     val keyed = if (layer == Layer.PASTE) spec.copy(part = part) else spec
                     byKey[keyed.key] = keyed
                     keys += keyed.key
+                    keyed.opaqueCell?.let { cubes[it] = keyed.key }
                 }
             }
             var cursor = 0
@@ -328,27 +345,43 @@ internal class BuilderBlockDisplayRenderer(
                 // Only immutable keys and detached packet records cross to the worker.
                 val previousEntities = previous?.entities.orEmpty()
                 planningWork.compute {
-                    val delta = BuilderDisplaySceneDiff.between(previousEntities.keys, keys)
+                    // Match exposed faces to other exposed faces first. An unchanged position which
+                    // just became internal must not strand the ID the viewer could reuse on the new face.
+                    val occlusion = BuilderBookOcclusion.create(cubes)
+                    val oldInterior = previous?.occlusion?.interiorKeys.orEmpty()
+                    val newInterior = occlusion?.interiorKeys.orEmpty()
+                    val delta = BuilderDisplaySceneDiff.between(
+                        if (oldInterior.isEmpty()) previousEntities.keys else previousEntities.keys - oldInterior,
+                        if (newInterior.isEmpty()) keys else keys.filterNot(newInterior::contains),
+                    )
                     val entities = LinkedHashMap<DisplayKey, BuilderPacketDisplay>(delta.retained.size + delta.added.size)
                     delta.retained.filterNot { it is DisplayKey.Part }.forEach { entities[it] = previousEntities.getValue(it) }
                     val reuse = if (layer == Layer.BOOK) reuseBookDisplays(delta, previousEntities, entities)
                         else previousEntities
-                    val pending = delta.added.filterNot(entities::containsKey) + delta.retained.filterIsInstance<DisplayKey.Part>()
-                    Triple(pending, entities, reuse)
+                    val pending = delta.added.filterNotTo(ArrayList(), entities::containsKey)
+                    delta.retained.filterTo(pending) { it is DisplayKey.Part }
+                    // Keep a reserve for a viewer whose eye enters the model or whose neighbour
+                    // chunk is missing. These records are never sent to an outside viewer.
+                    for (hidden in newInterior) {
+                        if (hidden in oldInterior) entities[hidden] = previousEntities.getValue(hidden)
+                        else pending += hidden
+                    }
+                    PreparedScene(pending, entities, reuse, occlusion)
                 }
-            }.thenCompose { (added, entities, reuse) ->
+            }.thenCompose { (added, entities, reuse, occlusion) ->
                 planningWork.onMain {
                     var addedIndex = 0
                     planningWork.capture(::current) {
                         if (addedIndex < added.size) {
                             val displayKey = added[addedIndex++]
-                            entities[displayKey] = packetDisplay(player.world, byKey.getValue(displayKey), reuse[displayKey])
+                            entities[displayKey] = packetDisplay(player.world, byKey.getValue(displayKey), reuse[displayKey],
+                                bookPreview = layer == Layer.BOOK)
                             false
                         } else {
                             // Keep the old scene throughout preparation, then publish one complete delta.
                             if (entities.isEmpty()) remove(player.uniqueId, layer)
                             else {
-                                val scene = Scene(worldId, entities)
+                                val scene = Scene(worldId, entities, occlusion)
                                 scenes[key] = scene
                                 syncScene(key)
                             }
@@ -694,6 +727,15 @@ internal class BuilderBlockDisplayRenderer(
         showBookGuidance(site, showTitle = false)
     }
 
+    override fun bookPlacementPending(site: ConstructionSite): Boolean {
+        val id = site.player.uniqueId
+        if (site.transforming || bookSites[id] !== site) return true
+        val key = id to Layer.BOOK
+        if (movingPreviews[key]?.awaitingPlacement() != false) return true
+        val own = scenes[key]?.entities?.values ?: return true
+        return audiences[id]?.settled(id, own) != true
+    }
+
     override fun close(playerId: UUID) {
         remove(playerId, Layer.BOOK)
         closeBookGuidance(playerId)
@@ -800,6 +842,8 @@ internal class BuilderBlockDisplayRenderer(
                     transform.scale,
                     glow = Color.fromRGB(255, 177, 66),
                     blockState = block.blockState,
+                    // Intentionally spaced cubes and enlarged replacements are never taken as cover.
+                    opaqueCell = position.takeIf { block.opaque && blockTransform.scale == 1f && transform.scale <= 1f },
                 )
             }
         }.also(MovingPreview::update)
@@ -909,13 +953,15 @@ internal class BuilderBlockDisplayRenderer(
         syncScene(key)
     }
 
-    private fun packetDisplay(world: World, spec: DisplaySpec, previous: BuilderPacketDisplay? = null) = BuilderPacketDisplay(
+    private fun packetDisplay(world: World, spec: DisplaySpec, previous: BuilderPacketDisplay? = null,
+        bookPreview: Boolean = false) = BuilderPacketDisplay(
         entityId = previous?.entityId ?: packets.nextEntityId(world), uuid = previous?.uuid ?: UUID.randomUUID(),
         x = spec.x, y = spec.y, z = spec.z,
         blockStateId = packets.blockStateId(spec.blockData),
         scaleX = spec.scaleX, scaleY = spec.scaleY, scaleZ = spec.scaleZ,
         translateX = spec.translateX, translateY = spec.translateY, translateZ = spec.translateZ,
         glowRgb = spec.glow.asRGB(), viewRange = (planDisplayRange / 64.0).toFloat(),
+        bookPreview = bookPreview,
     )
 
     override fun syncBookViewer(viewer: Player) {
@@ -956,16 +1002,23 @@ internal class BuilderBlockDisplayRenderer(
 
     private fun syncViewer(viewer: Player) {
         val viewerId = viewer.uniqueId
+        bookEyes.remove(viewerId)
         if (!viewer.isOnline) {
             audiences.remove(viewerId)?.close()
             return
         }
+        val sent = chunkVisibility(viewer)
         val displays = buildList {
             scenes.forEach { (key, scene) ->
                 if (!key.second.compact && viewer.world.uid == scene.worldId && (viewerId == key.first ||
                     key.second == Layer.BOOK && viewer.hasPermission(BUILDER_PREVIEW_ADMIN_PERMISSION))) {
                     if (key.second == Layer.SELECTION && key.first in suppressedSelectionGlow) {
                         addAll(scene.entities.values.map { it.copy(glowing = false) })
+                    } else if (scene.occlusion != null) {
+                        val eye = bookEyes.getOrPut(viewerId) { eyeBlock(viewer) }
+                        for ((displayKey, display) in scene.entities) {
+                            if (!scene.occlusion.hidden(displayKey, eye, sent)) add(display)
+                        }
                     } else addAll(scene.entities.values)
                 }
             }
@@ -976,8 +1029,30 @@ internal class BuilderBlockDisplayRenderer(
             return
         }
         audiences.getOrPut(viewerId, ::BuilderPacketScene)
-            .update(displays, mapOf(viewerId to BuilderPacketViewer(connection, chunkVisibility(viewer))))
+            .update(displays, mapOf(viewerId to BuilderPacketViewer(connection, sent)))
     }
+
+    private fun eyeBlock(viewer: Player) = viewer.eyeLocation.let {
+        BuilderBlockPos(viewer.world.uid, it.blockX, it.blockY, it.blockZ)
+    }
+
+    /** A camera can enter a solid preview without changing the nearest-K selection. */
+    private fun refreshBookEyes() {
+        if (bookEyes.isEmpty()) return
+        for ((id, previous) in bookEyes.toMap()) {
+            val viewer = Bukkit.getPlayer(id) ?: continue
+            val next = eyeBlock(viewer)
+            if (previous == next) continue
+            bookEyes[id] = next
+            if (scenes.values.any { scene ->
+                    val mask = scene.occlusion
+                    mask != null && (mask.nearCamera(previous) || mask.nearCamera(next))
+                }) syncViewer(viewer)
+        }
+    }
+
+    @EventHandler
+    fun onTick(@Suppress("UNUSED_PARAMETER") event: ServerTickStartEvent) = packets.onServerTick()
 
     @EventHandler
     fun onChunkLoad(event: PlayerChunkLoadEvent) = refreshViewersNextTick()
@@ -986,6 +1061,7 @@ internal class BuilderBlockDisplayRenderer(
     fun onChunkUnload(event: PlayerChunkUnloadEvent) {
         audiences[event.player.uniqueId]?.forgetChunk(event.player.uniqueId, event.chunk.chunkKey)
         targetAudiences[event.player.uniqueId]?.forgetChunk(event.player.uniqueId, event.chunk.chunkKey)
+        if (event.player.uniqueId in bookEyes) refreshViewersNextTick()
     }
 
     @EventHandler
@@ -999,6 +1075,7 @@ internal class BuilderBlockDisplayRenderer(
 
     @EventHandler
     fun onQuit(event: PlayerQuitEvent) {
+        bookEyes.remove(event.player.uniqueId)
         pendingPlans.remove(event.player.uniqueId)
         audiences.remove(event.player.uniqueId)?.close()
         targetAudiences.remove(event.player.uniqueId)?.close()
@@ -1006,6 +1083,7 @@ internal class BuilderBlockDisplayRenderer(
     }
 
     private fun resetViewer(playerId: UUID) {
+        bookEyes.remove(playerId)
         pendingPlans.remove(playerId)
         audiences.remove(playerId)?.close()
         targetAudiences.remove(playerId)?.close()
@@ -1064,6 +1142,7 @@ internal class BuilderBlockDisplayRenderer(
         if (ownsPlanningWork) attempt { (planningWork as AutoCloseable).close() }
         audiences.values.forEach { audience -> attempt { audience.close() } }
         audiences.clear()
+        bookEyes.clear()
         targetAudiences.values.forEach { audience -> attempt { audience.close() } }
         targetAudiences.clear()
         bookBossBars.clear()

@@ -73,7 +73,9 @@ class BuilderBookPreviewTrafficTest : FunSpec({
                 val scheduler = TestTaskScheduler()
                 val channel = EmbeddedChannel()
                 channel.config().writeBufferWaterMark = WriteBufferWaterMark(1 shl 20, 2 shl 20)
-                val connection = BuilderPacketAttachment(channel, PaperBuilderPreviewPacketGateway(plugin), plugin.logger)
+                val bookTicks = BuilderBookPreviewTicks()
+                val connection = BuilderPacketAttachment(channel, PaperBuilderPreviewPacketGateway(plugin), plugin.logger,
+                    bookTicks = bookTicks)
                 val packets = object : BuilderPreviewPacketTransport {
                     var next = 100_000
                     override fun nextEntityId(world: World) = next++
@@ -88,7 +90,9 @@ class BuilderBookPreviewTrafficTest : FunSpec({
                         if (scheduler.pendingCount() == 0) {
                             channel.runPendingTasks()
                             client.receive(channel)
-                            return
+                            if (!bookTicks.hasPending()) return
+                            bookTicks.advance()
+                            return@repeat
                         }
                         scheduler.executeImmediate()
                         if (scheduler.pendingCount() > 0) scheduler.tick()
@@ -103,7 +107,9 @@ class BuilderBookPreviewTrafficTest : FunSpec({
                             BuildingManager.installPreviewBridge(renderer, runSync = { it() })
                             val site = BuildingManager.openPreview(player, Location(world, 8.0, 80.0, 8.0),
                                 book, Long.MAX_VALUE, 16, building)
+                            renderer.bookPlacementPending(site) shouldBe true
                             settle()
+                            renderer.bookPlacementPending(site) shouldBe false
                             client.checkHouse(site)
                             client.report("open").spawns shouldBe 534
                             scheduler.tick(60)

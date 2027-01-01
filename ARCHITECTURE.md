@@ -245,17 +245,27 @@ reload and shutdown. Selection, clipboard, pending plan, and active operation ar
 states and must not be collapsed into one session object.
 
 A model replacement keeps the last scene visible until the new selection is
-ready, then applies its delta in one ordered packet batch. A failed initial
+ready, then submits the complete desired scene to the connection. A failed initial
 render clears that old scene so another plan cannot remain visible indefinitely.
 
-Book previews keep exact matches, then reuse a display at the same pose for a
-block-state change or move an identical display within its existing chunk.
-This keeps chunk eviction valid while a viewer is waiting for packet budget.
-The client still receives every visible cell and both outlines. The world
-controls reuse one layout per open book while the displayed inputs are
-unchanged. Each frame and click still resolves the current placement, session
-and confirmation. `BuilderBookPreviewTrafficTest` decodes the outgoing packets
-and checks the resulting house after each move and rotation.
+Book previews omit a full opaque cube only when the selected display window
+also has full opaque cubes on all six sides. Spaced or enlarged replacements
+do not provide cover. The renderer keeps the omitted records available for
+each viewer near or inside the model and at unsent chunk boundaries. Outlines
+and construction plans are independent of this filter. Exposed cells keep
+exact matches, then reuse a display at the same pose for a block-state change
+or move an identical display within its existing chunk.
+
+Each connection shares a budget of 160 book spawn and update packets per
+Paper tick across revisions. Cleanup can run immediately. Newer revisions
+replace unsent work and reconcile against displays already sent. The shared
+Core limits still apply. Placement waits for the owner's current book scene.
+The controls retain the last published pose while accumulating accepted
+translations. They refresh after four quiet ticks in the menu or six on the
+world panel (Core already filters duplicate gestures for 250 ms), with a
+maximum wait of twelve ticks from the first move. Rotation, mirror and reset
+supersede pending translations. `BuilderBookPreviewTrafficTest` decodes the
+outgoing packets and checks the resulting house after each move and rotation.
 
 The completed-selection chat surface exposes only operations that consume the
 current selection. `copy` runs immediately because it only records a temporary

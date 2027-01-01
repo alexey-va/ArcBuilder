@@ -1074,7 +1074,7 @@ locales:
         activate: "<#2bba43>Оплатить активацию\n<#e6fff3><price><white>💰"
         continue: "<#2bba43>Начать стройку"
         preparing: "<#ffb142>Подготовка…"
-        cooldown: "<#ffb142>Доступно через <hours> ч <minutes> мин"
+        cooldown: "<#ffb142>Кулдаун закончится через <hours> ч <minutes> мин"
         error: "<#e78383>Не удалось выполнить · повторите"
       preview-panel: |-
         <prefix><#ffb142><bold>Настроить постройку</bold> <prefix>
@@ -1201,8 +1201,9 @@ locales:
       preview-expired: "<prefix><#969696>Контур убран через 3 минуты. Блоки не изменились."
       cooldown: |-
 
-        <prefix><#ff9f0f>Строить по книге пока рано.
-        <#8c8c8c>   <#e6fff3>Осталось: <hours> ч <minutes> мин.
+        <prefix><#ff9f0f>Кулдаун на стройку по книге — ещё <#e6fff3><hours> ч <minutes> мин.
+        <#8c8c8c>   <#e6fff3>Отсчёт идёт с начала предыдущей стройки.
+        <#8c8c8c>   <#e6fff3>Если книга списана, отмена не сбросит кулдаун.
       nothing-to-cancel: "<prefix><#969696>Сейчас нет контура дома или открытой цены."
       economy-unavailable: "<prefix><#c42323>Экономика недоступна. Деньги не списаны."
       insufficient-funds: "<prefix><#ff9f0f>Не хватает денег. Черновик сохранён."
@@ -1533,6 +1534,7 @@ locales:
               - "<!italic><#b8b8b8>Остановить этот проект навсегда."
               - "<!italic><#b8b8b8>Поставленные блоки останутся."
               - "<!italic><#b8b8b8>Книга и потраченные материалы не возвращаются."
+              - "<!italic><#b8b8b8>Если книга списана, кулдаун не сбросится."
               - "<!italic>"
               - "<!italic><#c42323>[▶] ЛКМ <#b8b8b8>— показать подтверждение"
           cancel-confirm:
@@ -1542,6 +1544,7 @@ locales:
               - "<!italic><#b8b8b8>Остановить этот проект навсегда."
               - "<!italic><#b8b8b8>Поставленные блоки останутся."
               - "<!italic><#b8b8b8>Книга и потраченные материалы не возвращаются."
+              - "<!italic><#b8b8b8>Если книга списана, кулдаун не сбросится."
               - "<!italic>"
               - "<!italic><#c42323>[▶] ЛКМ <#b8b8b8>— отменить стройку"
           instant:
@@ -2304,7 +2307,7 @@ locales:
         activate: "<green>Pay to activate\n<white><price><white>💰"
         continue: "<green>Start building"
         preparing: "<gold>Preparing…"
-        cooldown: "<gold>Available in <hours> h <minutes> min"
+        cooldown: "<gold>Cooldown ends in <hours> h <minutes> min"
         error: "<#e78383>Action failed · try again"
       preview-panel: |-
         <prefix><gold><bold>Adjust the build</bold> <prefix>
@@ -2431,8 +2434,9 @@ locales:
       preview-expired: "<prefix><gray>Build outline removed after 3 minutes. Blocks were not changed."
       cooldown: |-
 
-        <prefix><yellow>This build book is still on cooldown.
-        <dark_gray>   <gray>Remaining: <hours>h <minutes>m.
+        <prefix><yellow>Build book cooldown ends in <white><hours> h <minutes> min.
+        <dark_gray>   <gray>The timer starts when you begin a build.
+        <dark_gray>   <gray>Cancelling won't reset it once the book is used.
       nothing-to-cancel: "<prefix><gray>There is no build outline or open price right now."
       economy-unavailable: "<prefix><red>The economy is unavailable. No money was charged."
       insufficient-funds: "<prefix><yellow>Not enough money. Your draft is unchanged."
@@ -2746,6 +2750,7 @@ locales:
               - "<!italic><#b8b8b8>Stop this project permanently."
               - "<!italic><#b8b8b8>Placed blocks remain in the world."
               - "<!italic><#b8b8b8>The book and spent materials are not refunded."
+              - "<!italic><#b8b8b8>If the book was used, the cooldown won't reset."
               - "<!italic>"
               - "<!italic><#c42323>[▶] Click <#b8b8b8>— review cancellation"
           cancel-confirm:
@@ -2755,6 +2760,7 @@ locales:
               - "<!italic><#b8b8b8>Stop this project permanently."
               - "<!italic><#b8b8b8>Placed blocks remain in the world."
               - "<!italic><#b8b8b8>The book and spent materials are not refunded."
+              - "<!italic><#b8b8b8>If the book was used, the cooldown won't reset."
               - "<!italic>"
               - "<!italic><#c42323>[▶] Click <#b8b8b8>— cancel construction"
           instant:

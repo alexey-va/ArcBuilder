@@ -23,6 +23,7 @@ import ru.arc.autobuild.BuildBookItems
 import ru.arc.autobuild.BuildBookPreviewAdjustment
 import ru.arc.autobuild.BuildBookPreviewBridge
 import ru.arc.autobuild.BuildBookPreviewMove
+import ru.arc.autobuild.BuildingManager
 import ru.arc.autobuild.ConstructionSite
 import ru.arc.autobuild.ConstructionSiteSnapshot
 import ru.arc.autobuild.isBuilderIgnored
@@ -69,6 +70,10 @@ internal enum class BuilderBookPreviewConfirmationKind {
     CONSTRUCTION,
     DRAFT_ACTIVATION,
 }
+
+/** Only labels round up. Admission still checks the exact remaining duration. */
+internal fun Duration.bookCooldownDisplayMinutes(): Long =
+    toMinutes() + if (toSecondsPart() != 0 || nano != 0) 1L else 0L
 
 internal data class BuilderBookPreviewConfirmation(
     val kind: BuilderBookPreviewConfirmationKind,
@@ -260,16 +265,17 @@ internal class BuilderBookPreviewPresentation(
         if (inventory != InventoryType.CRAFTING && inventory != InventoryType.CREATIVE) return null
         if (site.player.uniqueId != id || site.world.uid != player.world.uid) return null
         val view = site.view ?: return null
-        val origin = site.adjustedCenter.let { BuilderBlockPos(site.world.uid, it.blockX, it.blockY, it.blockZ) }
+        val movingFrom = if (site.transforming) BuildingManager.pendingMoveOrigin(site) else null
+        val origin = (movingFrom ?: site.adjustedCenter).let { BuilderBlockPos(site.world.uid, it.blockX, it.blockY, it.blockZ) }
         if (!nearAndFacingPreview(player.eyeLocation, origin, view)) return null
         val session = worldSessions[id] ?: return null
         val confirmation = host.currentWorldConfirmation(player)
         val context = BuilderBookWorldContext(session.token, site, view, origin, site.bookData,
             site.rotation, site.mirrored, snapshots[id], confirmation, preparing[id], id in worldFailures)
-        // Keep the displayed plane during a transform so the current aim cannot become its new anchor.
+        // A translation keeps the offered plane and accepts further steps. Other transforms suspend input.
         return ActionPanelFrame(context,
             ActionPanelPlacement.FollowView(site.world.uid, worldFollow, ActionPanelViewMotion.AIM_STABLE),
-            worldLayout(session, context, locale(player)), !site.transforming, worldOptions, null)
+            worldLayout(session, context, locale(player)), !site.transforming || movingFrom != null, worldOptions, null)
     }
 
     private fun worldLayout(
@@ -279,7 +285,7 @@ internal class BuilderBookPreviewPresentation(
     ): ActionPanelLayout<BuilderBookWorldAction> {
         val confirmation = context.confirmation
         val busy = context.preparation != null
-        val cooldown = confirmation?.cooldownRemaining?.takeUnless { it.isZero }
+        val cooldown = confirmation?.cooldownRemaining?.takeUnless { it.isZero }?.bookCooldownDisplayMinutes()
         val primary = when {
             busy -> "preparing"
             !context.book.draft -> "continue"
@@ -288,13 +294,13 @@ internal class BuilderBookPreviewPresentation(
         }
         val status = when { busy -> "preparing"; cooldown != null -> "cooldown"; context.failed -> "error"; else -> "hint" }
         val key = WorldLayoutKey(locale, context.book.title, primary, status,
-            confirmation?.issuePriceMinor ?: 0L, cooldown?.toMinutes())
+            confirmation?.issuePriceMinor ?: 0L, cooldown)
         session.rendered?.let { (previous, layout) -> if (previous == key) return layout }
 
         val values = mapOf(
             "name" to messages.literal(BuildBookItems.compactTitle(key.title, 24)),
             "price" to messages.literal(String.format(java.util.Locale.US, "%,.2f", BuilderMoney.decimal(key.priceMinor))),
-            "hours" to messages.literal(cooldown?.toHours() ?: 0),
+            "hours" to messages.literal(key.cooldownMinutes?.div(60) ?: 0),
             "minutes" to messages.literal(key.cooldownMinutes?.rem(60) ?: 0),
         )
         return BuilderBookWorldControls.layout(
@@ -335,7 +341,7 @@ internal class BuilderBookPreviewPresentation(
             BuilderBookWorldAction.ROTATE -> adjust(player, BuildBookPreviewAdjustment.Rotate(90))
             BuilderBookWorldAction.MIRROR -> adjust(player, BuildBookPreviewAdjustment.ToggleMirror)
             BuilderBookWorldAction.RESET -> adjust(player, BuildBookPreviewAdjustment.Reset)
-            else -> adjust(player, BuildBookPreviewAdjustment.Move(BuildBookPreviewMove.valueOf(action.name)))
+            else -> adjust(player, BuildBookPreviewAdjustment.Move(BuildBookPreviewMove.valueOf(action.name), fromWorldPanel = true))
         }
     }
 
@@ -513,13 +519,16 @@ internal class BuilderBookPreviewPresentation(
         val site = placementSites[playerId] ?: panels[playerId]?.site ?: return player.closeInventory()
         if (playerId in preparing) return
         if (site.transforming) return
+        val current = host.currentConfirmation(player)
+        // A prepared plan retains its exact snapshot after the book renderer has already closed.
+        val prepared = playerId in snapshots && current?.kind == BuilderBookPreviewConfirmationKind.CONSTRUCTION
+        if (!prepared && renderer.bookPlacementPending(site)) return
         worldFailures.remove(playerId)
         val preparation = Any()
         preparing[playerId] = preparation
         snapshots[playerId] = site.snapshot()
         menus.session(player)?.inventory?.let { confirmationInventories[playerId] = it }
 
-        val current = host.currentConfirmation(player)
         if (current != null) {
             preparing.remove(playerId)
             if (current.kind == BuilderBookPreviewConfirmationKind.DRAFT_ACTIVATION &&
@@ -561,9 +570,10 @@ internal class BuilderBookPreviewPresentation(
         val confirmation = host.currentConfirmation(player) ?: return player.closeInventory()
         if (!confirmation.cooldownRemaining.isZero) {
             menus.session(player)?.requestRefresh()
+            val totalMinutes = confirmation.cooldownRemaining.bookCooldownDisplayMinutes()
             player.sendMessage(messages.render("book.cooldown", locale(player), mapOf(
-                "hours" to messages.literal(confirmation.cooldownRemaining.toHours()),
-                "minutes" to messages.literal(confirmation.cooldownRemaining.toMinutes() % 60),
+                "hours" to messages.literal(totalMinutes / 60L),
+                "minutes" to messages.literal(totalMinutes % 60L),
             )))
             player.playSound(player.location, Sound.BLOCK_NOTE_BLOCK_BASS, 0.7f, 0.7f)
             return

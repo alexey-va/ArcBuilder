@@ -817,6 +817,7 @@ internal class BuilderToolsRuntime(
                 bookPreviewPresentation,
                 { action -> taskScope.runSync(action) },
                 { player, failure -> error("Builder schematic transform failed", failure); send(player, "book.failed") },
+                moveTasks = taskScope,
             )
             Bukkit.getPluginManager().registerEvents(this, plugin)
             checkNotNull(
@@ -2575,7 +2576,7 @@ internal class BuilderToolsRuntime(
                 blockCount = plan.changes.size,
                 title = project.projectTitle ?: project.plan.bookBuildingId ?: "Постройка",
                 cooldownRemaining = cooldown.let { remaining ->
-                    if (worldControls && !remaining.isZero) Duration.ofMinutes((remaining.toMillis() + 59_999L) / 60_000L)
+                    if (worldControls && !remaining.isZero) Duration.ofMinutes(remaining.bookCooldownDisplayMinutes())
                     else remaining
                 },
                 requiredMaterials = if (worldControls) emptyList() else project.plan.costs.mapNotNull { item ->
@@ -4055,7 +4056,7 @@ internal class BuilderToolsRuntime(
     private fun ensureBookApplicationCooldown(player: Player) {
         val remaining = bookApplicationCooldownRemaining(player)
         if (remaining.isZero) return
-        val totalMinutes = (remaining.seconds + 59L) / 60L
+        val totalMinutes = remaining.bookCooldownDisplayMinutes()
         throw BuilderUserFailure(
             "book.cooldown",
             mapOf(

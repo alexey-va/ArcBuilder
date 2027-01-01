@@ -32,6 +32,195 @@ class BuilderPacketAttachmentTest : FunSpec({
     beforeSpec { PacketEvents.setAPI(TestPacketEventsApi()) }
     afterSpec { PacketEvents.setAPI(previousPacketEventsApi) }
 
+    test("book pacing counts encoded spawn pairs, teleports, metadata and mixed updates per Paper tick") {
+        val ticks = BuilderBookPreviewTicks()
+        val gateway = EncodedFrameBudgetGateway()
+        val attachment = BuilderPacketAttachment(gateway.channel, gateway, Logger.getAnonymousLogger(), bookTicks = ticks)
+        fun profile(desired: List<BuilderPacketDisplay>): List<Int> {
+            ticks.advance()
+            attachment.submit(desired)
+            val packets = mutableListOf<Int>()
+            do {
+                attachment.isSettled(desired) shouldBe false
+                val start = gateway.trace.size
+                gateway.runImmediate()
+                packets += gateway.trace.drop(start).sumOf { it.getValue("packetCount") as Int }
+                if (!ticks.hasPending()) break
+                check(packets.size < 10)
+                ticks.advance()
+            } while (true)
+            attachment.isSettled(desired) shouldBe true
+            gateway.retryTasks shouldBe emptyList()
+            gateway.visible shouldBe desired.associate { it.entityId to RecordedNativePart(it) }
+            return packets
+        }
+
+        val book = (1..534).map { display(it).copy(bookPreview = true) }
+        val moved = book.map { it.copy(x = it.x + 1) }
+        val recolored = moved.map { it.copy(glowRgb = 0x11AAEE) }
+        val rotated = recolored.map { it.copy(z = 2.0, blockStateId = 2) }
+        val pairs = List(6) { 160 } + 108
+        val singles = List(3) { 160 } + 54
+        profile(book) shouldBe pairs
+        profile(moved) shouldBe singles
+        profile(recolored) shouldBe singles
+        profile(rotated) shouldBe pairs
+        profile(rotated.map { it.copy(glowing = false) }) shouldBe singles
+        gateway.channel.open = false
+        attachment.isSettled(rotated) shouldBe false
+    }
+
+    test("new book revisions preserve the connection's allowance and leave ordinary layers and cleanup responsive") {
+        val ticks = BuilderBookPreviewTicks()
+        val gateway = EncodedFrameBudgetGateway()
+        val attachment = BuilderPacketAttachment(gateway.channel, gateway, Logger.getAnonymousLogger(), bookTicks = ticks)
+        val book = (1..200).map { display(it).copy(bookPreview = true) }
+        attachment.submit(book)
+        gateway.runImmediate()
+        gateway.visible.size shouldBe 80
+        ticks.hasPending() shouldBe true
+
+        val ordinary = display(301)
+        val next = book.drop(40).map { it.copy(x = it.x + 2.0) } + ordinary
+        attachment.submit(next, forceResetIds = (1..40).toSet())
+        gateway.runImmediate()
+        gateway.visible.keys shouldBe (41..80).toSet() + ordinary.entityId
+        val latest = next.map { if (it.bookPreview) it.copy(x = it.x + 7.0) else it }
+        attachment.submit(latest)
+        gateway.runImmediate()
+        gateway.visible.getValue(41).x shouldBe 41.0
+        gateway.trace.size shouldBe 82 // 80 book pairs, one removal and one ordinary pair.
+        attachment.isSettled(latest) shouldBe false
+
+        repeat(2) {
+            ticks.advance()
+            gateway.runImmediate()
+        }
+        gateway.visible shouldBe latest.associate { it.entityId to RecordedNativePart(it) }
+        ticks.hasPending() shouldBe false
+        gateway.retryTasks shouldBe emptyList()
+        attachment.isSettled(latest) shouldBe true
+    }
+
+    test("a revision submitted during a flush cuts off stale spawns without granting a new tick") {
+        val ticks = BuilderBookPreviewTicks()
+        val gateway = EncodedFrameBudgetGateway()
+        val attachment = BuilderPacketAttachment(gateway.channel, gateway, Logger.getAnonymousLogger(), bookTicks = ticks)
+        val obsolete = (1..160).map { display(it).copy(bookPreview = true) }
+        val latest = (201..280).map { display(it).copy(bookPreview = true) }
+        gateway.onFlush = {
+            gateway.onFlush = null
+            attachment.submit(latest, obsolete.mapTo(mutableSetOf()) { it.entityId })
+        }
+        attachment.submit(obsolete)
+        gateway.runImmediate()
+        gateway.visible.keys shouldBe setOf(1)
+        gateway.runImmediate()
+        gateway.visible.keys shouldBe (201..279).toSet()
+        gateway.trace[1].getValue("attemptedEvents") shouldBe listOf(mapOf("type" to "destroy", "ids" to listOf(1)))
+        ticks.advance()
+        gateway.runImmediate()
+        gateway.visible.keys shouldBe (201..280).toSet()
+        attachment.isSettled(latest) shouldBe true
+    }
+
+    test("shared budget retries neither reset the book allowance nor charge rejected packets") {
+        val ticks = BuilderBookPreviewTicks()
+        val gateway = EncodedFrameBudgetGateway()
+        val attachment = BuilderPacketAttachment(gateway.channel, gateway, Logger.getAnonymousLogger(), bookTicks = ticks)
+        val book = (1..81).map { display(it).copy(bookPreview = true) }
+        gateway.remainingPackets = 2
+        attachment.submit(book)
+        gateway.runImmediate()
+        gateway.visible.size shouldBe 1
+        ticks.hasPending() shouldBe false
+        gateway.retryTasks.size shouldBe 1
+        gateway.remainingPackets = Int.MAX_VALUE
+        gateway.runRetry()
+        gateway.visible.size shouldBe 80
+        ticks.hasPending() shouldBe true
+        ticks.advance()
+        gateway.runImmediate()
+        gateway.visible shouldBe book.associate { it.entityId to RecordedNativePart(it) }
+        attachment.isSettled(book) shouldBe true
+    }
+
+    test("closing a parked book needs no more server ticks and never replays its unsent tail") {
+        val ticks = BuilderBookPreviewTicks()
+        val channel = FakePreviewChannel()
+        val gateway = RecordingPreviewGateway()
+        val attachment = BuilderPacketAttachment(channel, gateway, Logger.getAnonymousLogger(), bookTicks = ticks)
+        val book = (1..4096).map { display(it).copy(bookPreview = true) }
+        attachment.submit(book)
+        gateway.runImmediate()
+        ticks.hasPending() shouldBe true
+        gateway.destroyAdmissions += VisualPacketAdmission.CHANNEL_BACKPRESSURE
+        val done = attachment.closeAsync()
+        ticks.hasPending() shouldBe false
+        gateway.runImmediate()
+        done.isDone shouldBe false
+        gateway.runRetry()
+        done.isDone shouldBe true
+        done.isCompletedExceptionally shouldBe false
+        attachment.isSettled(book) shouldBe false
+        attachment.retainedEntityCount() shouldBe 0
+        gateway.visible shouldBe emptyMap()
+        gateway.displayAttempts shouldBe (1..80).toList()
+        gateway.destroyAttempts shouldBe List(2) { (1..80).toList() }
+    }
+
+    test("an admin can confirm their fully flushed book while a different owner's book is still loading") {
+        val ticks = BuilderBookPreviewTicks()
+        val gateway = EncodedFrameBudgetGateway()
+        val attachment = BuilderPacketAttachment(gateway.channel, gateway, Logger.getAnonymousLogger(), bookTicks = ticks)
+        val mine = (1..12).map { display(it).copy(bookPreview = true) }
+        val theirs = (101..260).map { display(it).copy(bookPreview = true) }
+        attachment.submit(mine)
+        gateway.runImmediate()
+        attachment.isSettled(mine) shouldBe true
+        attachment.submit(mine + theirs)
+        gateway.runImmediate()
+        ticks.hasPending() shouldBe true
+        attachment.isSettled(mine) shouldBe true
+        attachment.isSettled(theirs) shouldBe false
+        attachment.isSettled(emptyList()) shouldBe false
+
+        val moved = mine.map { it.copy(x = it.x + 1.0) }
+        attachment.submit(moved + theirs)
+        gateway.runImmediate()
+        attachment.isSettled(moved) shouldBe false
+        attachment.isSettled(mine) shouldBe false
+        ticks.advance()
+        gateway.runImmediate()
+        attachment.isSettled(moved) shouldBe true
+        attachment.isSettled(theirs) shouldBe false
+    }
+
+    test("a queued chunk reset invalidates even an identical pose until its replay is flushed") {
+        val ticks = BuilderBookPreviewTicks()
+        val channel = FakePreviewChannel()
+        val gateway = RecordingPreviewGateway()
+        val attachment = BuilderPacketAttachment(channel, gateway, Logger.getAnonymousLogger(), bookTicks = ticks)
+        val book = (1..80).map { display(it).copy(bookPreview = true) }
+        attachment.submit(book)
+        gateway.runImmediate()
+        attachment.isSettled(book) shouldBe true
+        attachment.isSettled(emptyList()) shouldBe false
+
+        gateway.destroyAdmissions += VisualPacketAdmission.CHANNEL_BACKPRESSURE
+        attachment.submit(book, forceResetIds = setOf(1))
+        attachment.isSettled(book) shouldBe false
+        gateway.runImmediate()
+        attachment.isSettled(book) shouldBe false
+        gateway.runRetry()
+        attachment.isSettled(book) shouldBe false
+        attachment.isSettled(book.drop(1)) shouldBe true
+        ticks.advance()
+        gateway.runImmediate()
+        attachment.isSettled(book) shouldBe true
+        gateway.displayAttempts shouldBe (1..80).toList() + 1
+    }
+
     test("a retry uses only the latest desired scene") {
         val channel = FakePreviewChannel()
         val gateway = RecordingPreviewGateway()

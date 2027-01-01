@@ -1,8 +1,12 @@
 package ru.arc.autobuild
 
+import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.entity.Player
 import org.bukkit.inventory.ItemStack
+import ru.arc.core.LifecycleTaskScope
+import ru.arc.core.ScheduledTask
+import ru.arc.paper.api.ArcSchematicSnapshot
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -13,33 +17,64 @@ internal interface BuildBookPreviewBridge {
 }
 
 internal sealed interface BuildBookPreviewAdjustment {
-    data class Move(val direction: BuildBookPreviewMove) : BuildBookPreviewAdjustment
+    data class Move(val direction: BuildBookPreviewMove, val fromWorldPanel: Boolean = false) : BuildBookPreviewAdjustment
     data class Rotate(val delta: Int) : BuildBookPreviewAdjustment
     data object ToggleMirror : BuildBookPreviewAdjustment
     data object Reset : BuildBookPreviewAdjustment
 }
 
 object BuildingManager {
+    private const val MENU_MOVE_QUIET_TICKS = 4
+    // Core suppresses duplicate world gestures for 250 ms. Include a second accepted click at tick five.
+    private const val WORLD_MOVE_QUIET_TICKS = 6
+    private const val MOVE_MAX_TICKS = 12
+
+    /** A translation reuses the loaded view. Keep the offered controls at the last published pose. */
+    private class PendingMove(val origin: Location, var quietTicks: Int) {
+        val firstTick = Bukkit.getCurrentTick()
+        var lastTick = firstTick
+        var task: ScheduledTask? = null
+    }
+
     private val previews = ConcurrentHashMap<UUID, ConstructionSite>()
     @Volatile private var previewBridge: BuildBookPreviewBridge? = null
     private var dispatch: ((() -> Unit) -> Unit)? = null
     private var transformFailed: ((Player, Throwable) -> Unit)? = null
+    private var moveTasks: LifecycleTaskScope? = null
     private val transforms = mutableMapOf<UUID, Any>()
 
     internal fun installPreviewBridge(
         bridge: BuildBookPreviewBridge?,
         runSync: (((() -> Unit) -> Unit))? = null,
         onFailure: ((Player, Throwable) -> Unit)? = null,
+        moveTasks: LifecycleTaskScope? = null,
     ) {
         previewBridge = bridge
         dispatch = runSync
         transformFailed = onFailure
-        if (bridge == null) transforms.clear()
+        this.moveTasks = moveTasks
+        if (bridge == null) transforms.keys.toList().forEach(::cancelTransform)
     }
 
-    private fun refreshTransform(site: ConstructionSite, opening: Boolean = false, expectedItem: ItemStack? = null) {
+    private fun cancelTransform(playerId: UUID) {
+        (transforms.remove(playerId) as? PendingMove)?.task?.cancel()
+    }
+
+    internal fun pendingMoveOrigin(site: ConstructionSite): Location? {
+        val id = site.player.uniqueId
+        if (previews[id] !== site) return null
+        return (transforms[id] as? PendingMove)?.origin
+    }
+
+    private fun refreshTransform(
+        site: ConstructionSite,
+        opening: Boolean = false,
+        expectedItem: ItemStack? = null,
+        move: PendingMove? = null,
+    ) {
         val playerId = site.player.uniqueId
-        val token = Any()
+        cancelTransform(playerId)
+        val token = move ?: Any()
         transforms[playerId] = token
         site.transforming = true
         val data = site.bookData
@@ -53,24 +88,39 @@ object BuildingManager {
         }
         val source = expectedItem?.clone() ?: sourceSlot?.let { site.player.inventory.getItem(it)?.clone() }
         if (sourceSlot == null || source == null) { closePreview(playerId); return }
-        site.building.transform(site.fullRotation, site.mirrored).whenComplete { view, failure ->
-            dispatch?.invoke continuation@{
-                if (transforms[playerId] !== token || previews[playerId] !== site) return@continuation
-                transforms.remove(playerId)
-                if (!site.player.isOnline || site.player.world.uid != worldId || site.player.gameMode != mode ||
-                    site.player.inventory.heldItemSlot != heldSlot || site.bookData != data ||
-                    site.expiresAtMillis <= System.currentTimeMillis() || site.player.inventory.getItem(sourceSlot) != source) {
-                    closePreview(playerId)
-                    return@continuation
+        fun publish(view: ArcSchematicSnapshot?, failure: Throwable?) {
+            if (transforms[playerId] !== token || previews[playerId] !== site) return
+            transforms.remove(playerId)
+            if (!site.player.isOnline || site.player.world.uid != worldId || site.player.gameMode != mode ||
+                site.player.inventory.heldItemSlot != heldSlot || site.bookData != data ||
+                site.expiresAtMillis <= System.currentTimeMillis() || site.player.inventory.getItem(sourceSlot) != source) {
+                closePreview(playerId)
+                return
+            }
+            if (failure != null || view == null) {
+                closePreview(playerId)
+                transformFailed?.invoke(site.player, failure ?: IllegalStateException("Schematic transform is missing"))
+                return
+            }
+            site.view = view
+            site.transforming = false
+            if (opening) previewBridge?.open(site) else previewBridge?.refresh(site)
+        }
+        if (move != null) {
+            // One outstanding wakeup per owner, regardless of the number of clicks.
+            fun schedule(delay: Int) {
+                move.task = moveTasks?.runLater(delay.toLong()) {
+                    if (transforms[playerId] !== move) return@runLater
+                    val now = Bukkit.getCurrentTick()
+                    val remaining = minOf(move.quietTicks - (now - move.lastTick), MOVE_MAX_TICKS - (now - move.firstTick))
+                    if (remaining > 0) schedule(remaining) else publish(site.view, null)
                 }
-                if (failure != null || view == null) {
-                    closePreview(playerId)
-                    transformFailed?.invoke(site.player, failure ?: IllegalStateException("Schematic transform is missing"))
-                    return@continuation
-                }
-                site.view = view
-                site.transforming = false
-                if (opening) previewBridge?.open(site) else previewBridge?.refresh(site)
+                if (move.task == null) closePreview(playerId)
+            }
+            schedule(move.quietTicks)
+        } else {
+            site.building.transform(site.fullRotation, site.mirrored).whenComplete { view, failure ->
+                dispatch?.invoke { publish(view, failure) }
             }
         }
     }
@@ -127,6 +177,7 @@ object BuildingManager {
             initialPlacement = snapshot.placement,
             initialView = snapshot.view,
         )
+        cancelTransform(snapshot.player.uniqueId)
         previews.put(snapshot.player.uniqueId, site)?.let { previewBridge?.close(snapshot.player.uniqueId) }
         previewBridge?.open(site)
         return site
@@ -143,7 +194,18 @@ object BuildingManager {
             return null
         }
         when (adjustment) {
-            is BuildBookPreviewAdjustment.Move -> site.move(adjustment.direction, rotationFromYaw(player.yaw))
+            is BuildBookPreviewAdjustment.Move -> {
+                val existing = transforms[player.uniqueId]
+                val quietTicks = if (adjustment.fromWorldPanel) WORLD_MOVE_QUIET_TICKS else MENU_MOVE_QUIET_TICKS
+                val move = if (moveTasks != null && !site.transforming) PendingMove(site.adjustedCenter, quietTicks) else null
+                site.move(adjustment.direction, rotationFromYaw(player.yaw))
+                // An in-flight open or rotation already publishes its result at the latest anchor.
+                if (existing is PendingMove) {
+                    existing.lastTick = Bukkit.getCurrentTick()
+                    existing.quietTicks = quietTicks
+                } else if (existing == null) refreshTransform(site, move = move)
+                return site
+            }
             is BuildBookPreviewAdjustment.Rotate -> site.rotate(adjustment.delta)
             BuildBookPreviewAdjustment.ToggleMirror -> site.toggleMirror()
             BuildBookPreviewAdjustment.Reset -> site.resetPlacement()
@@ -156,7 +218,7 @@ object BuildingManager {
         .filter { (_, site) -> site.expiresAtMillis <= nowMillis }
         .mapNotNull { (playerId, site) ->
             if (previews.remove(playerId, site)) {
-                transforms.remove(playerId)
+                cancelTransform(playerId)
                 previewBridge?.close(playerId)
                 playerId
             } else {
@@ -169,7 +231,7 @@ object BuildingManager {
     }
 
     internal fun closePreview(playerId: UUID): Boolean {
-        transforms.remove(playerId)
+        cancelTransform(playerId)
         val removed = previews.remove(playerId) != null
         if (removed) previewBridge?.close(playerId)
         return removed
@@ -183,7 +245,7 @@ object BuildingManager {
         val site = previews[playerId] ?: return null
         if (site.expiresAtMillis > System.currentTimeMillis()) return site
         if (previews.remove(playerId, site)) {
-            transforms.remove(playerId)
+            cancelTransform(playerId)
             previewBridge?.close(playerId)
         }
         return null

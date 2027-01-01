@@ -20,14 +20,19 @@ import org.bukkit.event.inventory.InventoryClickEvent
 import org.bukkit.event.inventory.InventoryCloseEvent
 import org.bukkit.event.inventory.InventoryType
 import org.bukkit.inventory.ItemStack
+import ru.arc.autobuild.BuildBookCodec
 import ru.arc.autobuild.BuildBookData
 import ru.arc.autobuild.BuildBookPreviewAdjustment
 import ru.arc.autobuild.BuildBookPreviewMove
+import ru.arc.autobuild.BuildingManager
 import ru.arc.autobuild.ConstructionSite
 import ru.arc.autobuild.ConstructionSiteSnapshot
 import ru.arc.autobuild.SystemBuildBookDefinition
+import ru.arc.autobuild.schematicTestBuilding
 import ru.arc.autobuild.schematicTestSnapshot
 import ru.arc.config.ConfigManager
+import ru.arc.core.BukkitTaskScheduler
+import ru.arc.core.LifecycleTaskScope
 import ru.arc.paper.testing.MockBukkitTestRuntime
 import ru.arc.paper.testing.loadPlugin
 import ru.arc.paper.display.PaperPacketDisplays
@@ -216,7 +221,7 @@ class BuilderBookPreviewPresentationMockBukkitTest : FunSpec({
                     val aim = initialLocations[downIndex].clone().add(0.0, .1, 0.0)
                     eye = feet.clone().add(0.0, 1.62, 0.0).apply { direction = aim.toVector().subtract(toVector()) }
                     presentation.intercept(player) shouldBe true
-                    host.adjustments shouldBe listOf(BuildBookPreviewAdjustment.Move(BuildBookPreviewMove.DOWN))
+                    host.adjustments shouldBe listOf(BuildBookPreviewAdjustment.Move(BuildBookPreviewMove.DOWN, fromWorldPanel = true))
                     presentation.intercept(player) shouldBe true
                     host.adjustments.size shouldBe 1 // Same-tick native/gesture duplicate belongs to Core's gate.
                     val movedOrigin = site.adjustedCenter.clone().subtract(0.0, 1.0, 0.0)
@@ -261,6 +266,92 @@ class BuilderBookPreviewPresentationMockBukkitTest : FunSpec({
         }
     }
 
+    test("arrows keep every step, settle in six world or four menu ticks, and publish by tick twelve") {
+        ConfigManager.clear()
+        MockBukkitTestRuntime.open().use { paper ->
+            val plugin = paper.loadPlugin<ArcBuilderPlugin>()
+            installArcVisualPacketBudgetFixture(paper.createSimplePlugin("ArcCoreVisualFixture"))
+            BuilderToolsModule.shutdown()
+            val config = BuilderToolsConfig(ConfigManager.ofModule(plugin.dataPath, "builder-tools.yml")).validated()
+            val world = paper.addSimpleWorld("book-moves")
+            val owner = paper.addPlayer("RapidMoves")
+            owner.teleport(world.getBlockAt(0, 64, -6).location)
+            val book = BuildBookData("house.schem", "Дом")
+            val building = schematicTestBuilding(book.buildingId)
+            owner.inventory.setItemInMainHand(ItemStack(Material.BOOK).also { BuildBookCodec.write(it, book) })
+            val renderer = mockk<BuilderDisplayRenderer>(relaxed = true)
+            val host = mockk<BuilderBookPreviewPresentationHost>()
+            every { host.currentWorldConfirmation(owner) } returns null
+            every { host.currentConfirmation(owner) } returns null
+            every { host.adjust(owner, any()) } answers {
+                BuildingManager.adjustPendingPlacement(owner, secondArg(), System.currentTimeMillis())
+            }
+            LifecycleTaskScope(BukkitTaskScheduler(plugin)).use { scope ->
+                previewPresentation(plugin, config, host, worldControlsEnabled = true, renderer = renderer).use { presentation ->
+                    BuildingManager.installPreviewBridge(presentation, runSync = { it() }, moveTasks = scope)
+                    try {
+                        fun open() = BuildingManager.openPreview(owner, world.getBlockAt(0, 64, 0).location,
+                            book, Long.MAX_VALUE, 16, building)
+                        fun offered() = checkNotNull(presentation.worldFrame(owner)).context
+                        val site = open()
+                        val first = offered()
+                        presentation.activateWorld(owner, first, BuilderBookWorldAction.UP)
+                        paper.performTicks(5) // First possible repeat at 20 TPS after Core's duplicate window.
+                        presentation.activateWorld(owner, first, BuilderBookWorldAction.UP)
+                        site.centerBlock.blockY shouldBe 66
+                        offered() shouldBe first
+                        presentation.activateWorld(owner, first, BuilderBookWorldAction.PRIMARY)
+                        verify(exactly = 0) { host.prepare(any(), any(), any()) }
+                        paper.performTicks(5)
+                        verify(exactly = 0) { renderer.refresh(any()) }
+                        BuildingManager.hasExactOpenPreview(owner, book) shouldBe false
+                        paper.performTicks(1)
+                        offered().origin.y shouldBe 66
+                        verify(exactly = 1) { renderer.refresh(site) }
+
+                        repeat(3) {
+                            if (it != 0) paper.performTicks(5)
+                            presentation.activateWorld(owner, offered(), BuilderBookWorldAction.DOWN)
+                        }
+                        paper.performTicks(1)
+                        verify(exactly = 1) { renderer.refresh(site) }
+                        paper.performTicks(1)
+                        offered().origin.y shouldBe 63
+                        verify(exactly = 2) { renderer.refresh(site) }
+                        presentation.activateWorld(owner, offered(), BuilderBookWorldAction.UP)
+                        presentation.activateWorld(owner, offered(), BuilderBookWorldAction.ROTATE)
+                        site.transforming shouldBe false
+                        offered().origin.y shouldBe 64
+                        verify(exactly = 3) { renderer.refresh(site) }
+
+                        presentation.activateWorld(owner, offered(), BuilderBookWorldAction.UP)
+                        val replacement = open()
+                        paper.performTicks(6)
+                        BuildingManager.pending(owner.uniqueId) shouldBeSameInstanceAs replacement
+                        presentation.openPlacementForOwner(owner, replacement)
+                        click(paper, owner, 11).isCancelled.shouldBeTrue()
+                        paper.performTicks(3)
+                        click(paper, owner, 11).isCancelled.shouldBeTrue()
+                        replacement.centerBlock.blockY shouldBe 66
+                        paper.performTicks(3)
+                        verify(exactly = 0) { renderer.refresh(replacement) }
+                        paper.performTicks(1)
+                        verify(exactly = 1) { renderer.refresh(replacement) }
+                        click(paper, owner, 29).isCancelled.shouldBeTrue()
+                        owner.inventory.setItemInMainHand(ItemStack(Material.STONE))
+                        paper.performTicks(4)
+                        BuildingManager.pending(owner.uniqueId) shouldBe null
+                        verify(exactly = 4) { renderer.refresh(any()) }
+                    } finally {
+                        BuildingManager.closePreview(owner.uniqueId)
+                        BuildingManager.installPreviewBridge(null)
+                        ConfigManager.clear()
+                    }
+                }
+            }
+        }
+    }
+
     test("world controls reuse one layout per preview while checking live context, text and locale") {
         ConfigManager.clear()
         MockBukkitTestRuntime.open().use { paper ->
@@ -282,17 +373,21 @@ class BuilderBookPreviewPresentationMockBukkitTest : FunSpec({
                     presentation.open(site)
                     val first = frame()
                     repeat(20) { frame().layout shouldBeSameInstanceAs first.layout }
-                    status() shouldContain "1 ч 5 мин"
+                    status() shouldBe "Кулдаун закончится через 1 ч 5 мин"
                     verify(exactly = 1) { messages.render("book.world-controls.title", any(), any()) }
 
-                    host.confirmation = host.confirmation.copy(cooldownRemaining = Duration.ofMinutes(65).plusSeconds(1))
+                    host.confirmation = host.confirmation.copy(cooldownRemaining = Duration.ofMinutes(64).plusSeconds(1))
                     val updated = frame()
                     updated.layout shouldBeSameInstanceAs first.layout
                     updated.context.confirmation shouldBe host.confirmation
                     host.confirmation = host.confirmation.copy(cooldownRemaining = Duration.ofMinutes(64))
-                    status() shouldContain "1 ч 4 мин"
+                    status() shouldBe "Кулдаун закончится через 1 ч 4 мин"
                     owner.setLocale(Locale.US)
-                    status() shouldBe "Available in 1 h 4 min"
+                    status() shouldBe "Cooldown ends in 1 h 4 min"
+                    host.confirmation = host.confirmation.copy(cooldownRemaining = Duration.ofMinutes(59).plusSeconds(1))
+                    status() shouldBe "Cooldown ends in 1 h 0 min"
+                    host.confirmation = host.confirmation.copy(cooldownRemaining = Duration.ofMillis(1))
+                    status() shouldBe "Cooldown ends in 0 h 1 min"
                     every { site.bookData } returns book.copy(title = "Башня")
                     val renamed = frame()
                     plain(renamed.layout.labels.single { it.key == "title" }.text) shouldBe "Башня"
@@ -343,7 +438,9 @@ class BuilderBookPreviewPresentationMockBukkitTest : FunSpec({
                         presentation.activateWorld(owner, checkNotNull(presentation.worldFrame(owner)).context, action)
                     }
                     host.adjustments shouldBe listOf(BuildBookPreviewMove.LEFT, BuildBookPreviewMove.RIGHT, BuildBookPreviewMove.AWAY,
-                        BuildBookPreviewMove.TOWARD, BuildBookPreviewMove.UP, BuildBookPreviewMove.DOWN).map { BuildBookPreviewAdjustment.Move(it) } +
+                        BuildBookPreviewMove.TOWARD, BuildBookPreviewMove.UP, BuildBookPreviewMove.DOWN).map {
+                        BuildBookPreviewAdjustment.Move(it, fromWorldPanel = true)
+                    } +
                         listOf(BuildBookPreviewAdjustment.Rotate(90), BuildBookPreviewAdjustment.ToggleMirror, BuildBookPreviewAdjustment.Reset)
                     presentation.activateWorld(owner, initial.context, BuilderBookWorldAction.PRIMARY)
                     host.confirmCalls shouldBe 0
@@ -847,9 +944,27 @@ class BuilderBookPreviewPresentationMockBukkitTest : FunSpec({
                     host.confirmCalls shouldBe 0
                     io.mockk.verify(exactly = 0) { site.snapshot() }
                     every { site.transforming } returns false
+                    every { renderer.bookPlacementPending(site) } returns true
+                    click(paper, player, 25).isCancelled.shouldBeTrue()
+                    io.mockk.verify(exactly = 0) { site.snapshot() }
+                    host.confirmCalls shouldBe 0
+                    every { renderer.bookPlacementPending(site) } returns false
 
                     click(paper, player, 25).isCancelled.shouldBeTrue()
                     plain(checkNotNull(player.nextComponentMessage())) shouldContain "7 ч 0 мин"
+                    // The prepared plan no longer owns a preview scene. Its retained snapshot can be retried.
+                    every { renderer.bookPlacementPending(site) } returns true
+                    for ((duration, expected) in listOf(
+                        Duration.ofMinutes(59).plusSeconds(1) to "1 ч 0 мин",
+                        Duration.ofMinutes(1).plusMillis(1) to "0 ч 2 мин",
+                        Duration.ofMinutes(1) to "0 ч 1 мин",
+                        Duration.ofMillis(1) to "0 ч 1 мин",
+                    )) {
+                        host.confirmation = host.confirmation.copy(cooldownRemaining = duration)
+                        click(paper, player, 25).isCancelled.shouldBeTrue()
+                        plain(checkNotNull(player.nextComponentMessage())) shouldContain expected
+                    }
+                    every { renderer.bookPlacementPending(site) } returns false
                     paper.performTicks(1)
                     val stillPlacement = player.openInventory.topInventory
                     (stillPlacement === placement) shouldBe true
@@ -1125,9 +1240,10 @@ private fun previewPresentation(
     worldControlsEnabled: Boolean = false,
     plaqueFollowPlayer: Boolean = false,
     messages: LocalizedMiniMessage = config.messages(),
+    renderer: BuilderDisplayRenderer = mockk(relaxed = true),
 ): BuilderBookPreviewPresentation = BuilderBookPreviewPresentation(
     plugin = plugin,
-    renderer = mockk(relaxed = true),
+    renderer = renderer,
     messages = messages,
     host = host,
     panelHeightOffset = 2.25,

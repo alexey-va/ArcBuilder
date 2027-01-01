@@ -26,6 +26,7 @@ import java.util.Optional
 import java.util.WeakHashMap
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import java.util.logging.Level
@@ -48,6 +49,7 @@ internal data class BuilderPacketDisplay(
     val glowRgb: Int,
     val viewRange: Float,
     val glowing: Boolean = true,
+    val bookPreview: Boolean = false,
 )
 
 /** Packet-only replacement for the native preview entity lifecycle. */
@@ -64,6 +66,8 @@ internal interface BuilderPreviewPacketTransport : AutoCloseable {
     /** Independent TARGET + ASSIST stream: at most two twelve-edge frames share one budget admission. */
     fun targetConnection(player: Player): BuilderPreviewConnection?
 
+    /** Called once at the start of each Paper tick, independently of the movement refresh rate. */
+    fun onServerTick() = Unit
     fun forget(player: Player) = Unit
     /** Completion means terminal packet cleanup, not merely scheduling it. */
     fun closeAsync(): CompletableFuture<Void> { close(); return CompletableFuture.completedFuture(null) }
@@ -79,6 +83,9 @@ internal interface BuilderPreviewConnection {
 
     /** Exact current compact frame was admitted and flushed to Netty; never a client acknowledgement. */
     fun isAdmitted(desired: List<BuilderPacketDisplay>): Boolean = false
+
+    /** The caller supplies its visible subset of the latest submission, excluding unrelated scenes. */
+    fun isSettled(required: Collection<BuilderPacketDisplay>): Boolean = required.isNotEmpty()
 }
 
 /** Narrow event-loop seam for exercising coalescing and retries without a live Netty connection. */
@@ -165,7 +172,7 @@ internal fun builderDisplayUpdatePacketTransaction(
     return buildList {
         val metadata = builderDisplayMetadata(display, previous)
         if (metadata.isNotEmpty()) add(WrapperPlayServerEntityMetadata(display.entityId, metadata))
-        if (previous.x != display.x || previous.y != display.y || previous.z != display.z) {
+        if (display.movedFrom(previous)) {
             // The pinned wrapper encodes absolute position, zero velocity and RelativeFlag.NONE.
             add(WrapperPlayServerEntityTeleport(display.entityId, Vector3d(display.x, display.y, display.z), 0f, 0f, false))
         }
@@ -174,6 +181,18 @@ internal fun builderDisplayUpdatePacketTransaction(
 
 internal const val MAX_COMPACT_PREVIEW_DISPLAYS = 24
 private const val MAX_PREVIEW_RATE_DEFERRALS_PER_DRAIN = 8
+private const val BOOK_PREVIEW_PACKETS_PER_TICK = 160
+
+private fun BuilderPacketDisplay.movedFrom(previous: BuilderPacketDisplay) =
+    previous.x != x || previous.y != y || previous.z != z
+
+/** Spawns include initial metadata. A move needs a second packet only if metadata also changed. */
+private fun BuilderPacketDisplay.bookPacketCount(previous: BuilderPacketDisplay?): Int = when {
+    !bookPreview -> 0
+    previous == null -> 2
+    !movedFrom(previous) || previous.copy(x = x, y = y, z = z) == this -> 1
+    else -> 2
+}
 
 internal fun builderDisplayFrameIsCleanup(transaction: List<PacketWrapper<*>>): Boolean =
     transaction.all { it is WrapperPlayServerDestroyEntities }
@@ -247,6 +266,35 @@ internal fun builderDisplayGlowTransaction(display: BuilderPacketDisplay): List<
     ),
 )
 
+/** Paper publishes tick boundaries. Netty parks at most one continuation per busy connection. */
+internal class BuilderBookPreviewTicks {
+    @Volatile var current = 0L
+        private set
+    private var waiting = linkedSetOf<BuilderPacketAttachment>()
+
+    @Synchronized fun awaitNext(attachment: BuilderPacketAttachment, tick: Long): Boolean {
+        if (current != tick) return false
+        waiting.add(attachment)
+        return true
+    }
+
+    @Synchronized fun cancel(attachment: BuilderPacketAttachment) { waiting.remove(attachment) }
+    @Synchronized fun hasPending(): Boolean = waiting.isNotEmpty()
+
+    fun advance() {
+        val previous: Long
+        val ready: Set<BuilderPacketAttachment>
+        synchronized(this) {
+            previous = current++
+            if (waiting.isEmpty()) return
+            ready = waiting
+            waiting = linkedSetOf()
+        }
+        // Never take an attachment lock or enqueue Netty work under the tick lock.
+        ready.forEach { it.resumeBookPreview(previous) }
+    }
+}
+
 /**
  * One connection's latest desired state and the entity snapshots whose packet
  * updates were admitted. All packet operations and admitted-state changes
@@ -257,24 +305,31 @@ internal class BuilderPacketAttachment(
     private val gateway: BuilderPreviewPacketGateway,
     private val logger: Logger,
     private val compactFrames: Boolean = false,
+    private val bookTicks: BuilderBookPreviewTicks = BuilderBookPreviewTicks(),
 ) : BuilderPreviewConnection {
     private val channelRef = WeakReference(channel)
     private val lock = Any()
     private var latestDesired = emptyList<BuilderPacketDisplay>()
     private var pendingResets = mutableListOf<Set<Int>>()
-    private var desiredRevision = 0L
+    @Volatile private var desiredRevision = 0L
     private var scheduled = false
+    private var waitingBookTick: Long? = null
     @Volatile private var closed = false
     @Volatile private var terminated = false
     @Volatile private var retained = 0
     @Volatile private var frameReceipt: FrameReceipt? = null
     private val terminal = CompletableFuture<Void>()
-    private val admitted = linkedMapOf<Int, BuilderPacketDisplay>()
+    // Netty alone writes. Paper may read individual flushed poses while other books are loading.
+    private val admitted: MutableMap<Int, BuilderPacketDisplay> =
+        if (compactFrames) linkedMapOf() else ConcurrentHashMap()
     private val uncertain = linkedSetOf<Int>()
     private val forcedResetIds = linkedSetOf<Int>()
-    private var progressiveWork: ProgressiveWork? = null
+    @Volatile private var progressiveWork: ProgressiveWork? = null
     private var preferUpdate = true
     private var failureLogged = false
+    // Event-loop state belongs to this connection, not to an individual desired revision.
+    private var bookTick = bookTicks.current
+    private var bookPacketsLeft = BOOK_PREVIEW_PACKETS_PER_TICK
 
     override val identity: Any = Any()
 
@@ -283,14 +338,30 @@ internal class BuilderPacketAttachment(
     private class ProgressiveWork(
         val revision: Long,
         val desired: Map<Int, BuilderPacketDisplay>,
-        var staleIds: List<Int>,
+        @Volatile var staleIds: List<Int>,
         val updates: ArrayDeque<Int>,
         val spawns: ArrayDeque<Int>,
+        var ordinaryLeft: Int,
     )
 
     fun accepts(channel: Any): Boolean = !closed && !terminated && channelRef.get() === channel
 
     internal fun retainedEntityCount(): Int = if (terminated) 0 else retained
+
+    override fun isSettled(required: Collection<BuilderPacketDisplay>): Boolean {
+        if (required.isEmpty()) return false
+        val channel = channelRef.get() ?: return false
+        if (!isOpen(channel)) return false
+        val work = synchronized(lock) {
+            if (closed || terminated || desiredRevision == 0L) return false
+            if (!scheduled) return true
+            // Until reset reconciliation finishes, an identical pose may belong to a discarded chunk.
+            progressiveWork?.takeIf { it.revision == desiredRevision && it.staleIds.isEmpty() } ?: return false
+        }
+        // The snapshot is immutable. Never hold the submission lock while scanning a large house.
+        if (!required.all { work.desired[it.entityId] == it && admitted[it.entityId] == it }) return false
+        return !closed && !terminated && desiredRevision == work.revision && work.staleIds.isEmpty()
+    }
 
     override fun isAdmitted(desired: List<BuilderPacketDisplay>): Boolean {
         if (!compactFrames || desired.isEmpty() || desired.size > MAX_COMPACT_PREVIEW_DISPLAYS) return false
@@ -317,7 +388,7 @@ internal class BuilderPacketAttachment(
             frameReceipt = null
             if (forceResetIds.isNotEmpty()) pendingResets.add(forceResetIds)
             desiredRevision++
-            if (!scheduled) scheduled = true else return
+            if (!requestDrain()) return
         }
         queue(retry = false)
     }
@@ -333,11 +404,30 @@ internal class BuilderPacketAttachment(
                 frameReceipt = null
                 latestDesired = emptyList()
                 desiredRevision++
-                if (scheduled) false else { scheduled = true; true }
+                requestDrain()
             }
         }
         if (enqueue) queue(retry = false)
         return terminal.copy()
+    }
+
+    /** Under lock. Revisions and cleanup can interrupt a parked book, even after Paper stops ticking. */
+    private fun requestDrain(): Boolean {
+        if (scheduled && waitingBookTick == null) return false
+        if (waitingBookTick != null) {
+            bookTicks.cancel(this)
+            waitingBookTick = null
+        }
+        scheduled = true
+        return true
+    }
+
+    internal fun resumeBookPreview(previousTick: Long) {
+        synchronized(lock) {
+            if (waitingBookTick != previousTick || closed || terminated) return
+            waitingBookTick = null
+        }
+        queue(retry = false)
     }
 
     private fun queue(retry: Boolean) {
@@ -389,16 +479,21 @@ internal class BuilderPacketAttachment(
         val stale = linkedSetOf<Int>()
         admitted.forEach { (id, shown) -> if (!shown.hasSameIdentity(desired[id])) stale += id }
         stale += uncertain
+        // A superseded book may have thousands of desired IDs that never reached the connection.
+        forcedResetIds.removeIf { it !in admitted && it !in uncertain }
         stale += forcedResetIds
         val updates = linkedSetOf<Int>()
         val spawns = linkedSetOf<Int>()
+        var ordinaryLeft = 0
         desired.forEach { (id, display) ->
             val shown = admitted[id]
             if (shown == null || id in stale) spawns += id
             else if (shown != display) updates += id
+            else return@forEach
+            if (!display.bookPreview) ordinaryLeft++
         }
         val work = ProgressiveWork(revision, desired, stale.toList(),
-            retainPending(progressiveWork?.updates, updates), retainPending(progressiveWork?.spawns, spawns))
+            retainPending(progressiveWork?.updates, updates), retainPending(progressiveWork?.spawns, spawns), ordinaryLeft)
         retained = desired.size + stale.count { it !in desired }
         progressiveWork = work
         return work
@@ -413,6 +508,10 @@ internal class BuilderPacketAttachment(
     }
 
     private fun drainProgressive(channel: Any, work: ProgressiveWork) {
+        if (desiredRevision != work.revision) {
+            finishDrain(work.revision, shouldRetry = false)
+            return
+        }
         // Do not add replacements until stale IDs have actually been cleaned up.
         if (work.staleIds.isNotEmpty()) {
             val admission = try {
@@ -446,7 +545,9 @@ internal class BuilderPacketAttachment(
         var updatesLeft = work.updates.size
         var spawnsLeft = work.spawns.size
         var deferralsLeft = MAX_PREVIEW_RATE_DEFERRALS_PER_DRAIN
+        var exhaustedTick: Long? = null
         while (deferralsLeft > 0 && (updatesLeft > 0 || spawnsLeft > 0)) {
+            if (desiredRevision != work.revision) break
             // Smaller updates can fit after a spawn denial. Rotate both queues and try each ID once per pass.
             val update = updatesLeft > 0 && (spawnsLeft == 0 || preferUpdate)
             val queue = if (update) work.updates else work.spawns
@@ -454,17 +555,35 @@ internal class BuilderPacketAttachment(
             preferUpdate = !update
             val id = queue.removeFirst()
             val display = work.desired.getValue(id)
-            try {
-                val shown = admitted[id]
-                val admission = when {
-                    shown.isGlowOnlyUpdate(display) -> gateway.glow(channel, display)
-                    shown != null -> gateway.update(channel, shown, display)
-                    else -> gateway.display(channel, display)
+            val shown = admitted[id]
+            val cost = display.bookPacketCount(shown)
+            if (cost > 0 && cost > remainingBookPackets()) {
+                exhaustedTick = bookTick
+                // Skip the untouched book tail unless other layers still need this pass.
+                if (work.ordinaryLeft == 0) {
+                    queue.addFirst(id)
+                    break
                 }
+                queue.addLast(id)
+                continue
+            }
+            try {
+                val admission = try {
+                    when {
+                        shown.isGlowOnlyUpdate(display) -> gateway.glow(channel, display)
+                        shown != null -> gateway.update(channel, shown, display)
+                        else -> gateway.display(channel, display)
+                    }
+                } finally {
+                    // A write can cross a tick boundary or throw after a partial handoff.
+                    if (cost > 0) bookPacketsLeft = remainingBookPackets() - cost
+                }
+                if (admission != VisualPacketAdmission.ALLOWED) bookPacketsLeft += cost
                 when (admission) {
                     VisualPacketAdmission.ALLOWED -> {
                         gateway.flush(channel)
                         admitted[id] = display
+                        if (!display.bookPreview) work.ordinaryLeft--
                     }
                     VisualPacketAdmission.VIEWER_RATE, VisualPacketAdmission.SERVER_RATE -> {
                         queue.addLast(id)
@@ -472,6 +591,7 @@ internal class BuilderPacketAttachment(
                     }
                     VisualPacketAdmission.CHANNEL_BACKPRESSURE, VisualPacketAdmission.STARTING -> {
                         queue.addFirst(id)
+                        exhaustedTick = null
                         break
                     }
                     VisualPacketAdmission.CLOSED -> { terminate(); return }
@@ -481,6 +601,7 @@ internal class BuilderPacketAttachment(
                 uncertain += id
                 work.staleIds = listOf(id)
                 work.spawns.addLast(id)
+                exhaustedTick = null
                 logFailure(failure)
                 if (!isOpen(channel)) { terminate(); return }
                 break
@@ -489,7 +610,16 @@ internal class BuilderPacketAttachment(
 
         val shouldRetry = work.updates.isNotEmpty() || work.spawns.isNotEmpty()
         if (!shouldRetry) progressiveWork = null
-        finishDrain(work.revision, shouldRetry)
+        finishDrain(work.revision, shouldRetry, exhaustedTick)
+    }
+
+    private fun remainingBookPackets(): Int {
+        val tick = bookTicks.current
+        if (bookTick != tick) {
+            bookTick = tick
+            bookPacketsLeft = BOOK_PREVIEW_PACKETS_PER_TICK
+        }
+        return bookPacketsLeft
     }
 
     private fun drainCompact(channel: Any, desired: Map<Int, BuilderPacketDisplay>, revision: Long) {
@@ -533,13 +663,19 @@ internal class BuilderPacketAttachment(
         finishDrain(revision, shouldRetry)
     }
 
-    private fun finishDrain(revision: Long, shouldRetry: Boolean) {
+    private fun finishDrain(revision: Long, shouldRetry: Boolean, exhaustedTick: Long? = null) {
         var complete = false
         val action = synchronized(lock) {
             when {
                 terminated -> QueueAction.STOP
-                shouldRetry -> QueueAction.LATER
                 desiredRevision != revision -> QueueAction.NOW
+                shouldRetry && exhaustedTick != null -> {
+                    if (bookTicks.awaitNext(this, exhaustedTick)) {
+                        waitingBookTick = exhaustedTick
+                        QueueAction.STOP
+                    } else QueueAction.NOW
+                }
+                shouldRetry -> QueueAction.LATER
                 else -> {
                     scheduled = false
                     complete = closed && admitted.isEmpty() && uncertain.isEmpty() && forcedResetIds.isEmpty()
@@ -597,6 +733,7 @@ internal class PacketEventsBuilderPreviewTransport(
     /* Weak keys keep one attachment per live Bukkit player without retaining disconnected players. */
     private var attachments = WeakHashMap<Player, BuilderPacketAttachment>()
     private var targetAttachments = WeakHashMap<Player, BuilderPacketAttachment>()
+    private val bookTicks = BuilderBookPreviewTicks()
     private var closed = false
     private val terminal = CompletableFuture<Void>()
     private val retiring = AtomicInteger()
@@ -628,6 +765,8 @@ internal class PacketEventsBuilderPreviewTransport(
 
     override fun targetConnection(player: Player): BuilderPreviewConnection? = capture(player, targetAttachments, compactFrames = true)
 
+    override fun onServerTick() = bookTicks.advance()
+
     private fun capture(
         player: Player,
         owners: MutableMap<Player, BuilderPacketAttachment>,
@@ -640,7 +779,7 @@ internal class PacketEventsBuilderPreviewTransport(
         val current = owners[player]
         if (current != null && current.accepts(channel)) return current
         current?.let(::retire)
-        return BuilderPacketAttachment(channel, gateway, logger, compactFrames).also { owners[player] = it }
+        return BuilderPacketAttachment(channel, gateway, logger, compactFrames, bookTicks).also { owners[player] = it }
     }
 
     override fun forget(player: Player) {

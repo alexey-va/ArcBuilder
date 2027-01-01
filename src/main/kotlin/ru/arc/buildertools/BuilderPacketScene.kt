@@ -19,6 +19,11 @@ internal class BuilderPacketScene : AutoCloseable {
 
     private var viewers = mutableMapOf<UUID, Viewer>()
 
+    fun settled(playerId: UUID, own: Collection<BuilderPacketDisplay>): Boolean {
+        val viewer = viewers[playerId] ?: return false
+        return viewer.connection.isSettled(own.filter { it.entityId in viewer.desired })
+    }
+
     fun update(displays: Collection<BuilderPacketDisplay>, audience: Map<UUID, BuilderPacketViewer>) {
         (viewers.keys - audience.keys).forEach(::removeViewer)
         audience.forEach { (playerId, snapshot) ->
