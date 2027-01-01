@@ -127,6 +127,9 @@ tasks {
     }
     test {
         useJUnitPlatform()
+        // PacketEvents retains its block registry while the catalogue tests parse multi-MiB YAML.
+        maxHeapSize = "1g"
+        jvmArgs("-XX:+ExitOnOutOfMemoryError")
         // PacketEvents' generated registry initializer exceeds the JVM method limit with probes.
         extensions.configure<JacocoTaskExtension> {
             excludes = listOf("com.github.retrooper.packetevents.protocol.world.states.type.StateTypes")
