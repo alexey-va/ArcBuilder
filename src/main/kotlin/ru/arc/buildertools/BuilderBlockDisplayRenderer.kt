@@ -33,6 +33,7 @@ import java.util.concurrent.CompletionException
 import java.util.UUID
 import java.util.PriorityQueue
 import java.util.function.LongPredicate
+import kotlin.math.floor
 
 /**
  * Preview lifecycle boundary owned by the runtime.
@@ -164,8 +165,8 @@ internal class BuilderBlockDisplayRenderer(
         val worldId: UUID,
         val entities: Map<DisplayKey, BuilderPacketDisplay>,
     )
-    private data class BookBlock(val location: Location, val blockData: BlockData) {
-        val blockState: String by lazy(LazyThreadSafetyMode.NONE) { blockData.asString }
+    private data class BookBlock(val blockData: BlockData) {
+        val blockState = blockData.asString
     }
     private data class BookModel(val blocks: List<BookBlock>, val bounds: List<BuilderBlockPos>)
     private class PlanCalculation(val plan: BuilderPlan)
@@ -330,15 +331,18 @@ internal class BuilderBlockDisplayRenderer(
                     val delta = BuilderDisplaySceneDiff.between(previousEntities.keys, keys)
                     val entities = LinkedHashMap<DisplayKey, BuilderPacketDisplay>(delta.retained.size + delta.added.size)
                     delta.retained.filterNot { it is DisplayKey.Part }.forEach { entities[it] = previousEntities.getValue(it) }
-                    (delta.added + delta.retained.filterIsInstance<DisplayKey.Part>()) to entities
+                    val reuse = if (layer == Layer.BOOK) reuseBookDisplays(delta, previousEntities, entities)
+                        else previousEntities
+                    val pending = delta.added.filterNot(entities::containsKey) + delta.retained.filterIsInstance<DisplayKey.Part>()
+                    Triple(pending, entities, reuse)
                 }
-            }.thenCompose { (added, entities) ->
+            }.thenCompose { (added, entities, reuse) ->
                 planningWork.onMain {
                     var addedIndex = 0
                     planningWork.capture(::current) {
                         if (addedIndex < added.size) {
                             val displayKey = added[addedIndex++]
-                            entities[displayKey] = packetDisplay(player.world, byKey.getValue(displayKey), previous?.entities?.get(displayKey))
+                            entities[displayKey] = packetDisplay(player.world, byKey.getValue(displayKey), reuse[displayKey])
                             false
                         } else {
                             // Keep the old scene throughout preparation, then publish one complete delta.
@@ -400,6 +404,40 @@ internal class BuilderBlockDisplayRenderer(
             invalidateRender()
             window.close()
         }
+    }
+
+    /**
+     * The exact intersection is already retained. Match the rest once per scene, off-thread.
+     * Prefer a metadata-only change at the same position, then a single absolute move with
+     * identical appearance. Keep each ID in one client chunk even if a move is deferred and
+     * the old chunk is evicted before Netty has caught up with the desired scene.
+     */
+    private fun reuseBookDisplays(
+        delta: BuilderDisplaySceneDelta<DisplayKey>,
+        previous: Map<DisplayKey, BuilderPacketDisplay>,
+        entities: MutableMap<DisplayKey, BuilderPacketDisplay>,
+    ): Map<DisplayKey, BuilderPacketDisplay> {
+        if (delta.removed.isEmpty() || delta.added.isEmpty()) return emptyMap()
+        fun DisplayKey.Geometry.pose() = copy(blockState = "")
+        fun DisplayKey.Geometry.appearanceInChunk() = copy(x = floor(x / 16), y = 0.0, z = floor(z / 16))
+
+        val available = delta.removed.filterIsInstance<DisplayKey.Geometry>().associateByTo(linkedMapOf()) { it.pose() }
+        val replacements = mutableMapOf<DisplayKey, BuilderPacketDisplay>()
+        val additions = delta.added.filterIsInstance<DisplayKey.Geometry>()
+        for (next in additions) {
+            val old = available.remove(next.pose()) ?: continue
+            replacements[next] = previous.getValue(old)
+        }
+        val movable = mutableMapOf<DisplayKey.Geometry, ArrayDeque<BuilderPacketDisplay>>()
+        for (old in available.values) {
+            movable.getOrPut(old.appearanceInChunk()) { ArrayDeque() }.addLast(previous.getValue(old))
+        }
+        for (next in additions) {
+            if (next in replacements) continue
+            val old = movable[next.appearanceInChunk()]?.removeFirstOrNull() ?: continue
+            entities[next] = old.copy(x = next.x, y = next.y, z = next.z)
+        }
+        return replacements
     }
 
     override fun selection(player: Player, points: BuilderSelectionPoints, selection: BuilderSelection?) {
@@ -786,23 +824,25 @@ internal class BuilderBlockDisplayRenderer(
     }
 
     private fun bookModel(site: ConstructionSite): BookModel {
-        val blocks = site.relativePositionsBottomUp().mapNotNull { relative ->
-            val data = runCatching {
-                Bukkit.createBlockData(site.sourceBlock(relative))
-            }.getOrNull()?.takeUnless { it.material.isAir } ?: return@mapNotNull null
-            BookBlock(site.worldLocation(relative), data)
-        }.toList()
-        return BookModel(
-            blocks = blocks,
-            bounds = blocks.map { block ->
-                BuilderBlockPos(
-                    site.world.uid,
-                    block.location.blockX,
-                    block.location.blockY,
-                    block.location.blockZ,
-                )
-            },
-        )
+        val palette = mutableMapOf<String, BookBlock?>()
+        val blocks = ArrayList<BookBlock>()
+        val bounds = ArrayList<BuilderBlockPos>()
+        val worldId = site.world.uid
+        for (relative in site.relativePositionsBottomUp()) {
+            val state = site.sourceBlock(relative)
+            if (state !in palette) {
+                palette[state] = try {
+                    Bukkit.createBlockData(state).takeUnless { it.material.isAir }?.let(::BookBlock)
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
+            }
+            val block = palette[state] ?: continue
+            val location = site.worldLocation(relative)
+            blocks += block
+            bounds += BuilderBlockPos(worldId, location.blockX, location.blockY, location.blockZ)
+        }
+        return BookModel(blocks, bounds)
     }
 
     private fun bounds(selection: BuilderSelection, material: Material, glow: Color): List<DisplaySpec> = bounds(

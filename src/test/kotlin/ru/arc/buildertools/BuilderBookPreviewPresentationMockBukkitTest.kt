@@ -5,6 +5,7 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.types.shouldBeSameInstanceAs
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.spyk
@@ -34,6 +35,7 @@ import ru.arc.paper.scene.PaperSpatialSpace
 import ru.arc.paper.api.ArcSchematicBlock
 import ru.arc.paper.api.ArcSchematicPoint
 import ru.arc.paper.api.ArcSchematicSnapshot
+import ru.arc.text.LocalizedMiniMessage
 import ru.ruscrafting.builder.paper.ArcBuilderPlugin
 import java.time.Duration
 import java.util.function.Consumer
@@ -222,6 +224,7 @@ class BuilderBookPreviewPresentationMockBukkitTest : FunSpec({
                     every { site.transforming } returns true
                     presentation.tick()
                     val transforming = checkNotNull(presentation.worldFrame(player))
+                    transforming.layout shouldBeSameInstanceAs offered.layout
                     transforming.inputEnabled shouldBe false
                     presentation.activateWorld(player, transforming.context, BuilderBookWorldAction.DOWN)
                     host.adjustments.size shouldBe 1
@@ -231,6 +234,7 @@ class BuilderBookPreviewPresentationMockBukkitTest : FunSpec({
                     presentation.refresh(site)
                     presentation.tick()
                     val settled = checkNotNull(presentation.worldFrame(player))
+                    settled.layout shouldBeSameInstanceAs offered.layout
                     settled.inputEnabled shouldBe true
                     settled.context.origin.y shouldBe offered.context.origin.y - 1
                     packet.texts.map { it.location } shouldBe initialLocations
@@ -254,6 +258,56 @@ class BuilderBookPreviewPresentationMockBukkitTest : FunSpec({
                     host.confirmCalls shouldBe 0
                 }
             } finally { ConfigManager.clear() }
+        }
+    }
+
+    test("world controls reuse one layout per preview while checking live context, text and locale") {
+        ConfigManager.clear()
+        MockBukkitTestRuntime.open().use { paper ->
+            val plugin = paper.loadPlugin<ArcBuilderPlugin>()
+            installArcVisualPacketBudgetFixture(paper.createSimplePlugin("ArcCoreVisualFixture"))
+            BuilderToolsModule.shutdown()
+            try {
+                val config = BuilderToolsConfig(ConfigManager.ofModule(plugin.dataPath, "builder-tools.yml")).validated()
+                val messages = spyk(config.messages())
+                BuilderLocalePolicy.configure("ru", followClientLocale = true)
+                val owner = paper.addPlayer("BookLayout").also { it.setLocale(Locale.forLanguageTag("ru-RU")) }
+                val book = BuildBookData("house.schem", "Дом")
+                val site = previewSite(owner, owner.location.clone().add(0.0, 0.0, 7.0), book)
+                val host = PreviewHost(site, BuilderBookPreviewConfirmation(BuilderBookPreviewConfirmationKind.CONSTRUCTION,
+                    4, "Дом", Duration.ofMinutes(65), emptyList()))
+                previewPresentation(plugin, config, host, worldControlsEnabled = true, messages = messages).use { presentation ->
+                    fun frame() = checkNotNull(presentation.worldFrame(owner))
+                    fun status() = plain(frame().layout.labels.single { it.key == "status" }.text)
+                    presentation.open(site)
+                    val first = frame()
+                    repeat(20) { frame().layout shouldBeSameInstanceAs first.layout }
+                    status() shouldContain "1 ч 5 мин"
+                    verify(exactly = 1) { messages.render("book.world-controls.title", any(), any()) }
+
+                    host.confirmation = host.confirmation.copy(cooldownRemaining = Duration.ofMinutes(65).plusSeconds(1))
+                    val updated = frame()
+                    updated.layout shouldBeSameInstanceAs first.layout
+                    updated.context.confirmation shouldBe host.confirmation
+                    host.confirmation = host.confirmation.copy(cooldownRemaining = Duration.ofMinutes(64))
+                    status() shouldContain "1 ч 4 мин"
+                    owner.setLocale(Locale.US)
+                    status() shouldBe "Available in 1 h 4 min"
+                    every { site.bookData } returns book.copy(title = "Башня")
+                    val renamed = frame()
+                    plain(renamed.layout.labels.single { it.key == "title" }.text) shouldBe "Башня"
+
+                    presentation.close(owner.uniqueId)
+                    presentation.worldFrame(owner) shouldBe null
+                    presentation.open(site)
+                    val reopened = frame()
+                    (reopened.layout === renamed.layout) shouldBe false
+                    (reopened.context.session === renamed.context.session) shouldBe false
+                }
+            } finally {
+                BuilderLocalePolicy.configure("ru", followClientLocale = false)
+                ConfigManager.clear()
+            }
         }
     }
 
@@ -1070,10 +1124,11 @@ private fun previewPresentation(
     planningTasks: BuilderPlanningTasks = ImmediateBuilderPlanningTasks,
     worldControlsEnabled: Boolean = false,
     plaqueFollowPlayer: Boolean = false,
+    messages: LocalizedMiniMessage = config.messages(),
 ): BuilderBookPreviewPresentation = BuilderBookPreviewPresentation(
     plugin = plugin,
     renderer = mockk(relaxed = true),
-    messages = config.messages(),
+    messages = messages,
     host = host,
     panelHeightOffset = 2.25,
     panelFrontOffset = 0.4,

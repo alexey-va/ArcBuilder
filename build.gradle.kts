@@ -9,7 +9,7 @@ plugins {
 }
 
 group = "ru.ruscrafting"
-version = "1.0.133"
+version = "1.0.134"
 description = "Survival-friendly builder tools for RusCrafting"
 
 val integrationTestSourceSet = sourceSets.create("integrationTest") {
@@ -90,6 +90,7 @@ dependencies {
     testImplementation("io.kotest:kotest-property:6.0.7")
     testImplementation("io.mockk:mockk:1.14.7")
     testImplementation("com.github.retrooper:packetevents-spigot:2.15.1")
+    testRuntimeOnly("io.netty:netty-transport:4.2.7.Final")
     testImplementation(files("libs/zauctionhouse-api-4.0.1.2.jar"))
     testImplementation("fr.maxlego08.menu:zmenu-api:1.1.1.9")
     testImplementation("org.mockito.kotlin:mockito-kotlin:5.4.0")
@@ -126,6 +127,10 @@ tasks {
     }
     test {
         useJUnitPlatform()
+        // PacketEvents' generated registry initializer exceeds the JVM method limit with probes.
+        extensions.configure<JacocoTaskExtension> {
+            excludes = listOf("com.github.retrooper.packetevents.protocol.world.states.type.StateTypes")
+        }
         systemProperty("arcbuilder.projectDir", projectDir.absolutePath)
         providers.gradleProperty("ruscraftingOpsRoot")
             .orElse(providers.environmentVariable("RUSCRAFTING_OPS_ROOT"))

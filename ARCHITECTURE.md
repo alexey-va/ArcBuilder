@@ -248,6 +248,15 @@ A model replacement keeps the last scene visible until the new selection is
 ready, then applies its delta in one ordered packet batch. A failed initial
 render clears that old scene so another plan cannot remain visible indefinitely.
 
+Book previews keep exact matches, then reuse a display at the same pose for a
+block-state change or move an identical display within its existing chunk.
+This keeps chunk eviction valid while a viewer is waiting for packet budget.
+The client still receives every visible cell and both outlines. The world
+controls reuse one layout per open book while the displayed inputs are
+unchanged. Each frame and click still resolves the current placement, session
+and confirmation. `BuilderBookPreviewTrafficTest` decodes the outgoing packets
+and checks the resulting house after each move and rotation.
+
 The completed-selection chat surface exposes only operations that consume the
 current selection. `copy` runs immediately because it only records a temporary
 clipboard, while `disconnect` and `deconstruct` run only their preview-producing

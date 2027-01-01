@@ -47,6 +47,7 @@ import ru.arc.paper.actionpanel.ActionPanelDepth
 import ru.arc.paper.actionpanel.ActionPanelFollowSettings
 import ru.arc.paper.actionpanel.ActionPanelFrame
 import ru.arc.paper.actionpanel.ActionPanelInputProfile
+import ru.arc.paper.actionpanel.ActionPanelLayout
 import ru.arc.paper.actionpanel.ActionPanelOptions
 import ru.arc.paper.actionpanel.ActionPanelPlacement
 import ru.arc.paper.actionpanel.ActionPanelViewMotion
@@ -150,6 +151,21 @@ internal class BuilderBookPreviewPresentation(
         var placement: BuilderSitePanelPlacement,
     )
 
+    private data class WorldLayoutKey(
+        val locale: String,
+        val title: String,
+        val primary: String,
+        val status: String,
+        val priceMinor: Long,
+        val cooldownMinutes: Long?,
+    )
+
+    /** One rendered layout per preview. Only the immutable token travels with queued clicks. */
+    private class WorldSession {
+        val token = Any()
+        var rendered: Pair<WorldLayoutKey, ActionPanelLayout<BuilderBookWorldAction>>? = null
+    }
+
     private var panels = mutableMapOf<UUID, PanelScene>()
     private val pendingPanels = mutableMapOf<UUID, PanelSource>()
     private val calculatingPanels = mutableMapOf<UUID, PanelSource>()
@@ -159,7 +175,7 @@ internal class BuilderBookPreviewPresentation(
     private var preparing = mutableMapOf<UUID, Any>()
     private var displayedConfirmations = mutableMapOf<UUID, BuilderBookPreviewConfirmation>()
     private var confirmationInventories = mutableMapOf<UUID, org.bukkit.inventory.Inventory>()
-    private val worldSessions = mutableMapOf<UUID, Any>()
+    private val worldSessions = mutableMapOf<UUID, WorldSession>()
     private val worldFailures = mutableSetOf<UUID>()
     private val menuConfiguration = loadMenuConfiguration()
     private val menus = PaperMenuRuntime(plugin, BukkitTaskScheduler(plugin), menuConfiguration)
@@ -211,6 +227,10 @@ internal class BuilderBookPreviewPresentation(
         override fun activate(player: Player, context: BuilderBookWorldContext, action: BuilderBookWorldAction) =
             activateWorld(player, context, action)
     }
+    private val worldFollow = ActionPanelFollowSettings()
+    private val worldOptions = ActionPanelOptions(
+        ActionPanelInputProfile.ENTITY_BOTH, 4.0, false, false, ActionPanelDepth.VIEW_OVERLAY,
+    )
     private val worldPanels = PaperActionPanels(plugin, displays, worldController)
     private val guidanceSuppression = BuilderGuidanceSuppression(plugin, "book-preview")
 
@@ -242,30 +262,44 @@ internal class BuilderBookPreviewPresentation(
         val view = site.view ?: return null
         val origin = site.adjustedCenter.let { BuilderBlockPos(site.world.uid, it.blockX, it.blockY, it.blockZ) }
         if (!nearAndFacingPreview(player.eyeLocation, origin, view)) return null
+        val session = worldSessions[id] ?: return null
         val confirmation = host.currentWorldConfirmation(player)
-        val context = BuilderBookWorldContext(worldSessions[id] ?: return null, site, view, origin, site.bookData,
+        val context = BuilderBookWorldContext(session.token, site, view, origin, site.bookData,
             site.rotation, site.mirrored, snapshots[id], confirmation, preparing[id], id in worldFailures)
+        // Keep the displayed plane during a transform so the current aim cannot become its new anchor.
+        return ActionPanelFrame(context,
+            ActionPanelPlacement.FollowView(site.world.uid, worldFollow, ActionPanelViewMotion.AIM_STABLE),
+            worldLayout(session, context, locale(player)), !site.transforming, worldOptions, null)
+    }
+
+    private fun worldLayout(
+        session: WorldSession,
+        context: BuilderBookWorldContext,
+        locale: String,
+    ): ActionPanelLayout<BuilderBookWorldAction> {
+        val confirmation = context.confirmation
         val busy = context.preparation != null
         val cooldown = confirmation?.cooldownRemaining?.takeUnless { it.isZero }
         val primary = when {
             busy -> "preparing"
-            !site.bookData.draft -> "continue"
+            !context.book.draft -> "continue"
             confirmation == null -> "quote"
             else -> "activate"
         }
+        val status = when { busy -> "preparing"; cooldown != null -> "cooldown"; context.failed -> "error"; else -> "hint" }
+        val key = WorldLayoutKey(locale, context.book.title, primary, status,
+            confirmation?.issuePriceMinor ?: 0L, cooldown?.toMinutes())
+        session.rendered?.let { (previous, layout) -> if (previous == key) return layout }
+
         val values = mapOf(
-            "name" to messages.literal(BuildBookItems.compactTitle(site.bookData.title, 24)),
-            "price" to messages.literal(String.format(java.util.Locale.US, "%,.2f", BuilderMoney.decimal(confirmation?.issuePriceMinor ?: 0L))),
+            "name" to messages.literal(BuildBookItems.compactTitle(key.title, 24)),
+            "price" to messages.literal(String.format(java.util.Locale.US, "%,.2f", BuilderMoney.decimal(key.priceMinor))),
             "hours" to messages.literal(cooldown?.toHours() ?: 0),
-            "minutes" to messages.literal(cooldown?.toMinutes()?.rem(60) ?: 0),
+            "minutes" to messages.literal(key.cooldownMinutes?.rem(60) ?: 0),
         )
-        // Keep the displayed plane during a transform so the current aim cannot become its new anchor.
-        return ActionPanelFrame(context, ActionPanelPlacement.FollowView(site.world.uid,
-            ActionPanelFollowSettings(), ActionPanelViewMotion.AIM_STABLE), BuilderBookWorldControls.layout(
-            { messages.render("book.world-controls.$it", locale(player), values) }, primary,
-            when { busy -> "preparing"; cooldown != null -> "cooldown"; context.failed -> "error"; else -> "hint" },
-            busy, cooldown == null,
-        ), !site.transforming, ActionPanelOptions(ActionPanelInputProfile.ENTITY_BOTH, 4.0, false, false, ActionPanelDepth.VIEW_OVERLAY), null)
+        return BuilderBookWorldControls.layout(
+            { messages.render("book.world-controls.$it", locale, values) }, primary, status, busy, cooldown == null,
+        ).also { session.rendered = key to it }
     }
 
     private fun nearAndFacingPreview(eye: Location, origin: BuilderBlockPos, view: ArcSchematicSnapshot): Boolean {
@@ -356,7 +390,7 @@ internal class BuilderBookPreviewPresentation(
     override fun open(site: ConstructionSite) {
         if (closed) return
         placementSites[site.player.uniqueId] = site
-        worldSessions[site.player.uniqueId] = Any()
+        worldSessions[site.player.uniqueId] = WorldSession()
         worldFailures.remove(site.player.uniqueId)
         renderer.open(site)
         guidanceSuppression.sync(placementSites.keys)
@@ -390,7 +424,7 @@ internal class BuilderBookPreviewPresentation(
         if (closed) return
         snapshots[site.player.uniqueId] = site.snapshot()
         placementSites[site.player.uniqueId] = site
-        worldSessions.getOrPut(site.player.uniqueId) { Any() }
+        worldSessions.getOrPut(site.player.uniqueId) { WorldSession() }
         guidanceSuppression.sync(placementSites.keys)
         replacePanelSafely(site)
     }
