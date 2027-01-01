@@ -19,6 +19,7 @@ import org.bukkit.block.data.BlockData
 import org.bukkit.block.data.type.Leaves
 import org.bukkit.loot.LootTable
 import org.bukkit.command.Command
+import org.bukkit.command.CommandException
 import org.bukkit.command.CommandExecutor
 import org.bukkit.command.CommandSender
 import org.bukkit.command.TabCompleter
@@ -1177,10 +1178,24 @@ internal class BuilderToolsRuntime(
             sender.sendMessage(messages.render("errors.player-only"))
             return true
         }
-        runBuilderAction(player, "command_${BuilderRootCommand.parse(args.firstOrNull())?.name?.lowercase(Locale.ROOT) ?: "help"}") {
+        val action = if (args.isEmpty()) "menu" else BuilderRootCommand.parse(args[0])?.literal ?: "help"
+        runBuilderAction(player, "command_$action") {
             handleBuilder(player, args)
         }
         return true
+    }
+
+    private fun openBuilderGuide(player: Player): Boolean {
+        val command = player.server.getPluginCommand(BUILDER_GUIDE) ?: return false
+        if (command.plugin.name != "ARC" || !command.plugin.isEnabled ||
+            command.executor === command.plugin || !command.testPermissionSilent(player)
+        ) return false
+        return try {
+            player.performCommand(BUILDER_GUIDE)
+        } catch (failure: CommandException) {
+            warn("Could not open /$BUILDER_GUIDE, showing builder projects instead", failure)
+            false
+        }
     }
 
     private fun constructionActionContext(
@@ -1842,6 +1857,10 @@ internal class BuilderToolsRuntime(
             return
         }
         ensureAvailable(player)
+        if (args.isEmpty()) {
+            if (!openBuilderGuide(player)) constructionProjectsMenu.open(player)
+            return
+        }
         when (root) {
             BuilderRootCommand.HELP -> messages.renderLines("help", locale(player)).forEach { sendPlayerMessage(player, it) }
             BuilderRootCommand.WAND -> giveTool(player, BuilderHandTool.SELECTOR)
@@ -4983,6 +5002,7 @@ internal class BuilderToolsRuntime(
     }
 
     private companion object {
+        const val BUILDER_GUIDE = "строитель"
         const val CONSTRUCTION_ADMIN_PERMISSION = "arcbuild.admin.construction"
         const val BOOK_COOLDOWN_BYPASS_PERMISSION = "arcbuild.book.cooldown.bypass"
     }

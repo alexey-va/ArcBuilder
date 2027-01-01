@@ -11,6 +11,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.format.TextDecoration
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import org.bukkit.Bukkit
 import org.bukkit.GameMode
@@ -19,11 +20,14 @@ import org.bukkit.Material
 import org.bukkit.World
 import org.bukkit.block.BlockFace
 import org.bukkit.command.Command
+import org.bukkit.command.CommandException
 import org.bukkit.command.CommandSender
+import org.bukkit.command.PluginCommandUtils
 import org.bukkit.entity.Player
 import org.bukkit.event.block.Action
 import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.inventory.EquipmentSlot
+import org.bukkit.inventory.ItemStack
 import ru.arc.autobuild.ConstructionSite
 import ru.arc.autobuild.BuildBookData
 import ru.arc.autobuild.BuildBookItems
@@ -287,8 +291,103 @@ class BuilderCommandBoundaryMockBukkitTest : FunSpec({
         }
     }
 
+    test("bare builder opens the ARC guide as the player while explicit help keeps the command list") {
+        withCommandFixture { fixture ->
+            val player = fixture.player("NewBuilder")
+            fixture.grant(player, "arcbuild.fill")
+            val plain = PlainTextComponentSerializer.plainText()
+            val provider = fixture.paper.createSimplePlugin("ARC")
+            val guide = PluginCommandUtils.createPluginCommand("справка", provider)
+            guide.setAliases(listOf("строитель"))
+            guide.permission = "arc.help.ui.use"
+            val calls = mutableListOf<String>()
+            guide.setExecutor { sender, _, label, args ->
+                if (sender === player && args.isEmpty()) calls += label
+                true
+            }
+            fixture.paper.server.commandMap.register("arc", guide) shouldBe true
+            val grant = player.addAttachment(provider, "arc.help.ui.use", true)
+            val initialMenu = player.openInventory
+
+            player.performCommand("builder") shouldBe true
+            calls shouldBe listOf("строитель")
+            fixture.messagesFor(player) shouldBe emptyList()
+            player.openInventory shouldBe initialMenu
+
+            grant.setPermission("arc.help.ui.use", false)
+            fixture.assertProjectsFallback(player)
+
+            grant.setPermission("arc.help.ui.use", true)
+            player.performCommand("builder help") shouldBe true
+            calls shouldBe listOf("строитель")
+            val help = fixture.messagesFor(player).joinToString("\n") { plain.serialize(it) }
+            help shouldContain "Инструменты строителя"
+            help shouldContain "/builder wand"
+            help shouldContain "/builder projects"
+
+            player.inventory.setItemInMainHand(ItemStack(Material.ECHO_SHARD))
+            player.performCommand("builder wand") shouldBe true
+            val hint = player.inventory.itemInMainHand.itemMeta.lore().orEmpty()
+                .single { plain.serialize(it).contains("/builder help") }
+            hint.decoration(TextDecoration.ITALIC) shouldBe TextDecoration.State.FALSE
+        }
+    }
+
+    test("without the ARC guide even a new builder can access returns and a foreign command never runs") {
+        withCommandFixture { fixture ->
+            val player = fixture.player("NoGuide")
+            fixture.grant(player, "arcbuild.use")
+            fixture.assertProjectsFallback(player)
+            val foreign = PluginCommandUtils.createPluginCommand("строитель", fixture.plugin)
+            var dispatched = false
+            foreign.setExecutor { _, _, _, _ ->
+                dispatched = true
+                true
+            }
+            fixture.paper.server.commandMap.register("arcbuilder", foreign) shouldBe true
+            fixture.assertProjectsFallback(player)
+            dispatched shouldBe false
+        }
+    }
+
+    test("an unbound or failing ARC guide still opens projects without a chat error") {
+        withCommandFixture { fixture ->
+            val player = fixture.player("GuideFallback")
+            fixture.grant(player, "arcbuild.use")
+            val provider = fixture.paper.createSimplePlugin("ARC")
+            val guide = PluginCommandUtils.createPluginCommand("строитель", provider)
+            fixture.paper.server.commandMap.register("arc", guide) shouldBe true
+            fixture.assertProjectsFallback(player)
+            guide.setExecutor { _, _, _, _ -> throw CommandException("Unavailable guide") }
+            fixture.assertProjectsFallback(player)
+        }
+    }
+
+    test("bare builder keeps its permission, game mode and world checks while explicit projects stays accessible") {
+        withCommandFixture { fixture ->
+            val player = fixture.player("MenuBoundaries")
+            val initialMenu = player.openInventory
+            fixture.assertRejected(player, "нет доступа") { fixture.execute(player) }
+            player.openInventory shouldBe initialMenu
+
+            fixture.grant(player, "arcbuild.use")
+            player.gameMode = GameMode.SPECTATOR
+            fixture.assertRejected(player, "режим недоступен") { fixture.execute(player) }
+            player.openInventory shouldBe initialMenu
+
+            player.gameMode = GameMode.SURVIVAL
+            player.teleport(fixture.blocked.spawnLocation)
+            fixture.assertRejected(player, "этом мире") { fixture.execute(player) }
+            player.openInventory shouldBe initialMenu
+
+            fixture.execute(player, "projects") shouldBe true
+            player.openInventory.topInventory.getItem(47)?.type shouldBe Material.CHEST
+        }
+    }
+
     test("console sender receives player-only behavior without throwing") {
         withCommandFixture { fixture ->
+            fixture.execute(Bukkit.getConsoleSender()) shouldBe true
             fixture.execute(Bukkit.getConsoleSender(), "fill", "stone") shouldBe true
             fixture.runtime.runtimeHealthContribution().activeLeases shouldBe 0
         }
@@ -483,6 +582,16 @@ private class CommandFixture(
         runtime.onTabComplete(player, command, "builder", args)
 
     fun messagesFor(player: Player): List<Component> = messages.forPlayer(player)
+
+    fun assertProjectsFallback(player: Player) {
+        player.performCommand("builder") shouldBe true
+        messagesFor(player) shouldBe emptyList()
+        val menu = player.openInventory.topInventory
+        menu.getItem(10)?.type shouldBe Material.BARRIER
+        val chest = checkNotNull(menu.getItem(47)?.itemMeta?.displayName())
+        plain.serialize(chest) shouldBe "Сундук возвратов"
+        player.closeInventory()
+    }
 
     fun assertRejected(player: Player, expectedMessage: String, action: () -> Unit) {
         val beforeInventory = player.inventory.contents.map { it?.clone() }
